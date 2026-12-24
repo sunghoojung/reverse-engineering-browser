@@ -1,14 +1,15 @@
 diff --git a/BUILD.gn b/BUILD.gn
-index 9526be5d..0b795b9e 100644
+index 9526be5d..9437248a 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
-@@ -8985,9 +8985,15 @@ if (!is_component_build && is_posix) {
+@@ -8985,9 +8985,16 @@ if (!is_component_build && is_posix) {
        "src/reb-replay/memory-watch.h",
        "src/reb-replay/recording.cc",
        "src/reb-replay/recording.h",
 +      "src/reb-replay/replayer-array.cc",
 +      "src/reb-replay/replayer-console.cc",
        "src/reb-replay/replayer-embedder.cc",
++      "src/reb-replay/replayer-errors.cc",
        "src/reb-replay/replayer-inl.h",
        "src/reb-replay/replayer-light.cc",
 +      "src/reb-replay/replayer-module.cc",
@@ -152,7 +153,7 @@ index 90199c30..5144c72f 100644
  
    RETURN_ON_EXCEPTION(isolate, AppendErrorString(isolate, error, &builder));
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
-index caa3daa9..2e89c4d0 100644
+index caa3daa9..f3885aa8 100644
 --- a/src/execution/reb-host-inputs.cc
 +++ b/src/execution/reb-host-inputs.cc
 @@ -29,6 +29,7 @@
@@ -588,7 +589,24 @@ index caa3daa9..2e89c4d0 100644
    }
    if (write) {
      if (!a.is_null()) AddCell(a, Direction::kTowardsPage, &words);
-@@ -3055,6 +3231,11 @@ RebHostCallbackScope::~RebHostCallbackScope() {
+@@ -2752,9 +2928,13 @@ void RebHostCall::Begin(Isolate* isolate, v8::ExceptionContext context,
+   }
+   inputs = RebHostInputs::Get(isolate);
+   if (inputs == nullptr) return;
+-  if (RebReplayHooks* hooks = RebReplayHooks::Get();
+-      V8_UNLIKELY(hooks) && hooks->Quiet()) {
+-    return;
++  if (RebReplayHooks* hooks = RebReplayHooks::Get(); V8_UNLIKELY(hooks)) {
++    if (hooks->Quiet()) return;
++    if (IsFunctionContext(context) &&
++        hooks->RefusesReceiver(
++            *static_cast<const FunctionCallbackInfo<v8::Value>*>(info))) {
++      return;
++    }
+   }
+   if (inputs->busy()) {
+     inputs->NoteLostCrossing();
+@@ -3055,6 +3235,11 @@ RebHostCallbackScope::~RebHostCallbackScope() {
  RebApiScope::RebApiScope(Isolate* isolate, const char* name)
      : isolate_(isolate), name_(name) {
    if (!isolate->reb_recorder().recording()) return;
@@ -675,16 +693,22 @@ index 7c45a2f3..13097b99 100644
    uint64_t pending_words_ = 0;
    // The host_write records that follow the group, with their kinds: what an
 diff --git a/src/execution/reb-replay-hooks.h b/src/execution/reb-replay-hooks.h
-index 79d6bab9..54eee96a 100644
+index 79d6bab9..4f161c41 100644
 --- a/src/execution/reb-replay-hooks.h
 +++ b/src/execution/reb-replay-hooks.h
-@@ -16,13 +16,26 @@
+@@ -16,13 +16,32 @@
  
  #include "src/base/macros.h"
  #include "src/common/globals.h"
 +#include "src/execution/reb-host-inputs-format.h"
  #include "src/objects/tagged.h"
  
++namespace v8 {
++template <typename T>
++class FunctionCallbackInfo;
++class Value;
++}  // namespace v8
++
  namespace v8::internal {
  
  class Isolate;
@@ -705,7 +729,23 @@ index 79d6bab9..54eee96a 100644
  class RebReplayHooks {
   public:
    virtual ~RebReplayHooks() = default;
-@@ -57,12 +70,27 @@ class RebReplayHooks {
+@@ -39,6 +58,15 @@ class RebReplayHooks {
+   // recording and writes no record.
+   virtual bool Quiet() const = 0;
+ 
++  // Whether V8 refuses the receiver of the page's call |info|, which then never
++  // reaches the embedder. The function of an operation that returns a promise
++  // takes any receiver, and the embedder answers with a promise that fails. No
++  // description of a global says which functions these are, so a replay has every
++  // one of them take any, and says here what V8 does with the call.
++  virtual bool RefusesReceiver(const FunctionCallbackInfo<v8::Value>& info) {
++    return false;
++  }
++
+   // V8 handles interrupts at a stack check. True when the recorded run was
+   // ended here, or ran out of stack: |result| is then what the check answers.
+   virtual bool OnStackCheck(Isolate* isolate, Tagged<Object>* result) = 0;
+@@ -57,12 +85,27 @@ class RebReplayHooks {
      uint64_t number;  // of the buffer
      size_t offset;
      size_t length;
@@ -734,7 +774,7 @@ index 79d6bab9..54eee96a 100644
    // Whether the page's calls of the asynchronous functions of WebAssembly are
    // numbered, as V8 does while it writes a light recording: the replay of one
    // needs the same numbers, and writes a complete one.
-@@ -75,6 +103,13 @@ class RebReplayHooks {
+@@ -75,6 +118,13 @@ class RebReplayHooks {
      go_on();
    }
  
@@ -749,7 +789,7 @@ index 79d6bab9..54eee96a 100644
    // its instantiation did (step 1).
    virtual void OnWasmCall(uint64_t call, uint32_t step) {}
 diff --git a/src/reb-replay/engine.cc b/src/reb-replay/engine.cc
-index 91be492b..b468d6a4 100644
+index 91be492b..f924e347 100644
 --- a/src/reb-replay/engine.cc
 +++ b/src/reb-replay/engine.cc
 @@ -8,24 +8,32 @@
@@ -1144,7 +1184,7 @@ index 91be492b..b468d6a4 100644
  std::string StackText(v8::Isolate* v8_isolate) {
    Isolate* isolate = Internal(v8_isolate);
    HandleScope scope(isolate);
-@@ -326,6 +571,55 @@ std::string StackText(v8::Isolate* v8_isolate) {
+@@ -326,6 +571,117 @@ std::string StackText(v8::Isolate* v8_isolate) {
    return text;
  }
  
@@ -1168,13 +1208,11 @@ index 91be492b..b468d6a4 100644
 +      .Check();
 +}
 +
-+std::string FramesOfNewError(v8::Isolate* v8_isolate) {
-+  Isolate* isolate = Internal(v8_isolate);
-+  HandleScope scope(isolate);
-+  Handle<JSObject> error = isolate->factory()->NewError(
-+      isolate->error_function(), isolate->factory()->empty_string());
++namespace {
++
++std::string FramesOf(Isolate* isolate, Handle<JSObject> holder) {
 +  DirectHandle<Object> stack =
-+      ErrorUtils::GetErrorStackProperty(isolate, error).error_stack;
++      ErrorUtils::GetErrorStackProperty(isolate, holder).error_stack;
 +  if (IsErrorStackData(*stack)) {
 +    stack = direct_handle(
 +        Cast<ErrorStackData>(stack)->raw_data_for_call_site_infos(), isolate);
@@ -1194,14 +1232,78 @@ index 91be492b..b468d6a4 100644
 +  }
 +  DirectHandle<String> text;
 +  if (!builder.Finish().ToHandle(&text)) return {};
-+  return TextOf(v8_isolate, *text);
++  return TextOf(reinterpret_cast<v8::Isolate*>(isolate), *text);
++}
++
++std::string FramesOfCapture(Isolate* isolate, FrameSkipMode mode,
++                            Handle<Object> caller) {
++  HandleScope scope(isolate);
++  Handle<JSObject> holder =
++      isolate->factory()->NewJSObject(isolate->object_function());
++  if (isolate->CaptureAndSetErrorStack(holder, mode, caller).is_null()) {
++    return {};
++  }
++  return FramesOf(isolate, holder);
++}
++
++}  // namespace
++
++std::string FramesOfNewError(v8::Isolate* v8_isolate) {
++  Isolate* isolate = Internal(v8_isolate);
++  HandleScope scope(isolate);
++  return FramesOf(isolate, isolate->factory()->NewError(
++                               isolate->error_function(),
++                               isolate->factory()->empty_string()));
++}
++
++std::string FramesOfCapture(v8::Isolate* isolate) {
++  return FramesOfCapture(Internal(isolate), SKIP_FIRST, {});
++}
++
++void CaptureStack(v8::Isolate* v8_isolate, v8::Local<v8::Object> object,
++                  const std::string& recorded) {
++  Isolate* isolate = Internal(v8_isolate);
++  HandleScope scope(isolate);
++  FrameSkipMode mode = SKIP_FIRST;
++  Handle<Object> caller;
++  if (HoldsFrames(recorded) &&
++      FramesOfCapture(isolate, mode, caller) != recorded) {
++    Handle<Object> innermost;
++    for (JavaScriptStackFrameIterator it(isolate);
++         !it.done() && innermost.is_null(); it.Advance()) {
++      Tagged<JSFunction> function = it.frame()->function();
++      if (function->shared()->IsUserJavaScript()) {
++        innermost = handle(function, isolate);
++      }
++    }
++    if (FramesOfCapture(isolate, SKIP_NONE, {}) == recorded) {
++      mode = SKIP_NONE;
++    } else if (!innermost.is_null() &&
++               FramesOfCapture(isolate, SKIP_UNTIL_SEEN, innermost) ==
++                   recorded) {
++      mode = SKIP_UNTIL_SEEN;
++      caller = innermost;
++    }
++  }
++  DirectHandle<JSObject> holder =
++      Cast<JSObject>(v8::Utils::OpenDirectHandle(*object));
++  RebApiScope reb_scope(isolate, "Exception::CaptureStackTrace");
++  reb_scope.WriteOther(holder);
++  (void)ErrorUtils::CaptureStackTrace(isolate, holder, mode, caller);
++}
++
++void ThrowIllegalInvocation(v8::Isolate* v8_isolate) {
++  Isolate* isolate = Internal(v8_isolate);
++  HandleScope scope(isolate);
++  isolate->Throw(*isolate->factory()->NewTypeError(
++      MessageTemplate::kIllegalInvocation));
 +}
 +
  void AskAtNextStackCheck(v8::Isolate* isolate) {
    Internal(isolate)->stack_guard()->RequestApiInterrupt();
  }
 diff --git a/src/reb-replay/engine.h b/src/reb-replay/engine.h
-index 245ae5cc..ad72d2ee 100644
+index 245ae5cc..03c06ab7 100644
 --- a/src/reb-replay/engine.h
 +++ b/src/reb-replay/engine.h
 @@ -9,6 +9,7 @@
@@ -1297,7 +1399,7 @@ index 245ae5cc..ad72d2ee 100644
  // Compiles a WebAssembly module as the embedder did that hands it in: with the
  // address |url| (empty for none), the bits of V8's compile-time imports and the
  // module name of the string constants among them. Empty when it is no module.
-@@ -81,12 +141,34 @@ v8::Local<v8::Value> CompileModule(v8::Isolate* isolate,
+@@ -81,12 +141,49 @@ v8::Local<v8::Value> CompileModule(v8::Isolate* isolate,
                                     const std::string& bytes,
                                     const std::string& url, uint64_t imports,
                                     const std::string& constants);
@@ -1325,6 +1427,21 @@ index 245ae5cc..ad72d2ee 100644
  
 +// The frames of an error that would be made now, as the recorder writes them.
 +std::string FramesOfNewError(v8::Isolate* isolate);
++// The same for an object that the embedder has V8 capture the stack for now.
++std::string FramesOfCapture(v8::Isolate* isolate);
++inline bool HoldsFrames(const std::string& text) {
++  return text.starts_with("\n    at ");
++}
++// v8::Exception::CaptureStackTrace, which the recording says gave |object| the
++// frames |recorded|. V8 leaves the innermost function out of them. That is the
++// embedder's own, unless V8 called it without a frame, as it calls a getter that
++// it has not called at this place before: it is one of the page's then. A
++// compiler of V8's may have done so elsewhere than its interpreter.
++void CaptureStack(v8::Isolate* isolate, v8::Local<v8::Object> object,
++                  const std::string& recorded);
++// Throws what V8 does when a function of the embedder's does not take the object
++// it is called on.
++void ThrowIllegalInvocation(v8::Isolate* isolate);
 +// Takes the frames from the stack that V8 captured for |object|.
 +void DropFrames(v8::Isolate* isolate, v8::Local<v8::Object> object);
 +v8::Local<v8::Object> LocalOf(v8::Isolate* isolate, Tagged<JSObject> object);
@@ -1333,7 +1450,7 @@ index 245ae5cc..ad72d2ee 100644
  // RebReplayHooks::OnStackCheck.
  void AskAtNextStackCheck(v8::Isolate* isolate);
 diff --git a/src/reb-replay/global-shape.cc b/src/reb-replay/global-shape.cc
-index 608d4b31..7e1de1ce 100644
+index 608d4b31..d8495f85 100644
 --- a/src/reb-replay/global-shape.cc
 +++ b/src/reb-replay/global-shape.cc
 @@ -225,6 +225,9 @@ Behaviour BehaviourOf(const Stream& stream) {
@@ -1482,16 +1599,21 @@ index 608d4b31..7e1de1ce 100644
    const ShapeObject& object = shape_.objects[number];
    const bool constructs = (object.flags & 2) != 0;
    if (!object.native) {
-@@ -630,7 +703,7 @@ v8::Local<v8::FunctionTemplate> GlobalBuilder::TemplateOf(int number) {
+@@ -630,8 +703,11 @@ v8::Local<v8::FunctionTemplate> GlobalBuilder::TemplateOf(int number) {
    // A constructor V8 already had made its objects without a template here.
    if (receiver != receiver_of_.end() &&
        (real_[receiver->second].IsEmpty() ||
 -       !templates_[receiver->second].IsEmpty())) {
+-    signature = v8::Signature::New(isolate_, TemplateOf(receiver->second));
 +       !shared_->templates[receiver->second].IsEmpty())) {
-     signature = v8::Signature::New(isolate_, TemplateOf(receiver->second));
++    v8::Local<v8::FunctionTemplate> interface = TemplateOf(receiver->second);
++    if (!Replayer::ChecksReceiverOf(number, interface)) {
++      signature = v8::Signature::New(isolate_, interface);
++    }
    }
    auto cached = behaviour_.cached_getters.find(object.function_name);
-@@ -652,20 +725,17 @@ v8::Local<v8::FunctionTemplate> GlobalBuilder::TemplateOf(int number) {
+   v8::Local<v8::FunctionTemplate> made =
+@@ -652,20 +728,17 @@ v8::Local<v8::FunctionTemplate> GlobalBuilder::TemplateOf(int number) {
    }
    ++functions_;
    if (constructs) {
@@ -1519,7 +1641,7 @@ index 608d4b31..7e1de1ce 100644
        made->Inherit(TemplateOf(parent));
      }
      if (behaviour_.access_checked.count(object.function_name) != 0) {
-@@ -673,6 +743,8 @@ v8::Local<v8::FunctionTemplate> GlobalBuilder::TemplateOf(int number) {
+@@ -673,6 +746,8 @@ v8::Local<v8::FunctionTemplate> GlobalBuilder::TemplateOf(int number) {
        AddMembers(made->InstanceTemplate(), object.function_name);
      }
      Behave(made->InstanceTemplate(), object.function_name, 1);
@@ -1528,7 +1650,7 @@ index 608d4b31..7e1de1ce 100644
      if (object.function_name == "HTMLAllCollection") {
        // document.all, which the standard has pretend that it is undefined. V8
        // takes such an object only with a function to call it by.
-@@ -689,7 +761,7 @@ v8::Local<v8::FunctionTemplate> GlobalBuilder::TemplateOf(int number) {
+@@ -689,7 +764,7 @@ v8::Local<v8::FunctionTemplate> GlobalBuilder::TemplateOf(int number) {
        }
      }
    }
@@ -1537,7 +1659,7 @@ index 608d4b31..7e1de1ce 100644
    return made;
  }
  
-@@ -701,7 +773,7 @@ v8::Local<v8::FunctionTemplate> GlobalBuilder::IteratorTemplate(
+@@ -701,7 +776,7 @@ v8::Local<v8::FunctionTemplate> GlobalBuilder::IteratorTemplate(
    if (!name.ends_with(" Iterator") && !name.ends_with(" AsyncIterator")) {
      return v8::Local<v8::FunctionTemplate>();
    }
@@ -1546,7 +1668,7 @@ index 608d4b31..7e1de1ce 100644
    if (!known.IsEmpty()) return known.Get(isolate_);
    const bool waits = name.ends_with(" AsyncIterator");
    v8::Local<v8::FunctionTemplate> parent = v8::FunctionTemplate::New(isolate_);
-@@ -750,6 +822,15 @@ v8::Local<v8::FunctionTemplate> GlobalBuilder::UnnamedInterface(
+@@ -750,6 +825,15 @@ v8::Local<v8::FunctionTemplate> GlobalBuilder::UnnamedInterface(
    v8::Global<v8::FunctionTemplate>& known = unnamed_[name];
    if (!known.IsEmpty()) return known.Get(isolate_);
    const int prototype = PrototypeTagged(name);
@@ -1562,7 +1684,7 @@ index 608d4b31..7e1de1ce 100644
    if (prototype < 0 || real_[prototype].IsEmpty()) {
      return v8::Local<v8::FunctionTemplate>();
    }
-@@ -760,6 +841,7 @@ v8::Local<v8::FunctionTemplate> GlobalBuilder::UnnamedInterface(
+@@ -760,6 +844,7 @@ v8::Local<v8::FunctionTemplate> GlobalBuilder::UnnamedInterface(
        v8::Local<v8::Signature>(), 0, v8::ConstructorBehavior::kAllow);
    made->SetClassName(Text(name));
    Behave(made->InstanceTemplate(), name, 1);
@@ -1570,7 +1692,7 @@ index 608d4b31..7e1de1ce 100644
    made->GetFunction(Context())
        .ToLocalChecked()
        ->Set(Context(), Text("prototype"), real_[prototype].Get(isolate_))
-@@ -802,7 +884,8 @@ void GlobalBuilder::AddMembers(v8::Local<v8::ObjectTemplate> made,
+@@ -802,7 +887,8 @@ void GlobalBuilder::AddMembers(v8::Local<v8::ObjectTemplate> made,
  }
  
  v8::Local<v8::ObjectTemplate> GlobalBuilder::GlobalTemplate(
@@ -1580,7 +1702,7 @@ index 608d4b31..7e1de1ce 100644
    isolate_ = isolate;
    const int prototype = shape_.objects[0].prototype;
    const ShapeProperty* constructor =
-@@ -814,9 +897,13 @@ v8::Local<v8::ObjectTemplate> GlobalBuilder::GlobalTemplate(
+@@ -814,9 +900,13 @@ v8::Local<v8::ObjectTemplate> GlobalBuilder::GlobalTemplate(
      // The global of an embedder without an interface for it.
      v8::Local<v8::ObjectTemplate> made = v8::ObjectTemplate::New(isolate);
      Behave(made, "", 0, true);
@@ -1594,7 +1716,7 @@ index 608d4b31..7e1de1ce 100644
    const ShapeObject& object = shape_.objects[number];
    v8::Local<v8::FunctionTemplate> made = v8::FunctionTemplate::New(
        isolate_, Replayer::Call, v8::Integer::New(isolate_, number),
-@@ -826,7 +913,8 @@ v8::Local<v8::ObjectTemplate> GlobalBuilder::GlobalTemplate(
+@@ -826,7 +916,8 @@ v8::Local<v8::ObjectTemplate> GlobalBuilder::GlobalTemplate(
    ++functions_;
    if (HasReadOnlyPrototype(object)) made->ReadOnlyPrototype();
    Behave(made->InstanceTemplate(), "", 0, true);
@@ -1604,7 +1726,7 @@ index 608d4b31..7e1de1ce 100644
    return made->InstanceTemplate();
  }
  
-@@ -888,7 +976,7 @@ void GlobalBuilder::Complete() {
+@@ -888,7 +979,7 @@ void GlobalBuilder::Complete() {
    for (int n = 0; n < count; ++n) {
      if (!real_[n].IsEmpty() || !shape_.objects[n].function) continue;
      v8::HandleScope scope(isolate_);
@@ -1613,7 +1735,7 @@ index 608d4b31..7e1de1ce 100644
      MatchAll();
    }
    for (int n = 0; n < count; ++n) {
-@@ -1148,10 +1236,10 @@ v8::Local<v8::Value> GlobalBuilder::Make(const EntityRecord& entity) {
+@@ -1148,10 +1239,10 @@ v8::Local<v8::Value> GlobalBuilder::Make(const EntityRecord& entity) {
    auto functions = functions_named_.find(name);
    if (functions != functions_named_.end()) {
      for (int n : functions->second) {
@@ -2084,7 +2206,7 @@ index 00000000..e66d800e
 +
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer-embedder.cc b/src/reb-replay/replayer-embedder.cc
-index 3d4b73fd..f3339cb5 100644
+index 3d4b73fd..a4d16f2d 100644
 --- a/src/reb-replay/replayer-embedder.cc
 +++ b/src/reb-replay/replayer-embedder.cc
 @@ -11,6 +11,7 @@
@@ -2132,7 +2254,7 @@ index 3d4b73fd..f3339cb5 100644
    for (v8::Local<v8::Context> realm : host_->Realms()) realms.push_back(realm);
    v8::Local<v8::Value> known;
    for (v8::Local<v8::Context> realm : realms) {
-@@ -205,101 +183,134 @@ v8::Local<v8::Value> Replayer::MakeConstructor(size_t index,
+@@ -205,113 +183,150 @@ v8::Local<v8::Value> Replayer::MakeConstructor(size_t index,
    return known;
  }
  
@@ -2351,6 +2473,258 @@ index 3d4b73fd..f3339cb5 100644
    return true;
  }
  
+-// Whether the embedder itself had V8 ask whether an object may be accessed: no
+-// act of its own that the recording holds comes after the question.
++// Whether the embedder itself had V8 ask whether an object may be accessed: what
++// it does next, if anything, is not done to that object.
+ bool Replayer::AsksForAccess(size_t index, size_t stop) const {
+-  if (records()[index].kind != reb::kRecordCallback ||
+-      KindOf(records()[index]) != 16) {
++  const HostRecord& question = records()[index];
++  if (question.kind != reb::kRecordCallback || KindOf(question) != 16) {
+     return false;
+   }
+   while (index < stop && Skippable(records()[index])) ++index;
+-  return index >= stop;
++  if (index >= stop) return true;
++  const HostRecord& next = records()[index];
++  return next.kind == reb::kRecordWrite && KindOf(next) == 14 &&
++         std::find(next.words.begin(), next.words.end(), question.words[0]) ==
++             next.words.end();
+ }
+ 
+ // It does so when it refuses a page the window of another site: the object it
+diff --git a/src/reb-replay/replayer-errors.cc b/src/reb-replay/replayer-errors.cc
+new file mode 100644
+index 00000000..115a98d2
+--- /dev/null
++++ b/src/reb-replay/replayer-errors.cc
+@@ -0,0 +1,225 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// Calls of the page's that fail: the errors the embedder makes for them, with the
++// stacks they had, what V8 reports of them, and the calls V8 refuses by itself.
++
++#include <set>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "include/v8-exception.h"
++#include "include/v8-function.h"
++#include "include/v8-native-recording.h"
++#include "include/v8-template.h"
++#include "src/execution/reb-recorder.h"
++#include "src/reb-replay/engine.h"
++#include "src/reb-replay/replayer-inl.h"
++#include "src/reb-replay/replayer.h"
++
++namespace v8::internal::reb_replay {
++
++namespace {
++
++using Recorder = RebRecorder;
++
++bool IsRecordOf(uint64_t word, v8::NativeRecordKind kind) {
++  return (word & Recorder::kRecordBit) != 0 &&
++         (word & Recorder::kJsEntryBit) == 0 &&
++         (word >> Recorder::kRecordKindShift & 0x3f) ==
++             static_cast<uint64_t>(kind);
++}
++
++}  // namespace
++
++// The embedder makes some errors in the call that they belong to and hands them
++// over later, as for a fetch() that fails or the reason of a signal. The
++// recording has such an error where the page got it, with the frames of the call.
++// It is made when the page has these frames.
++void Replayer::FindStacks() {
++  v8::HandleScope scope(isolate_);
++  auto note = [&](Stacks* stacks, uint64_t number,
++                  v8::Local<v8::Value> stack) {
++    if (!stack->IsString()) return;
++    const std::string text = *v8::String::Utf8Value(isolate_, stack);
++    if (HoldsFrames(text)) (*stacks)[text].push_back(number);
++  };
++  auto name_of = [&](const Words& words, size_t at) {
++    return Unquoted(Reader(stream_, words, at).Cell());
++  };
++  // One that the page's code threw out of an entry is V8's own, and so are the
++  // frames of one that the call throws in which it is defined.
++  std::set<uint64_t> thrown;
++  for (size_t at = 0; at < records().size(); ++at) {
++    const HostRecord& record = records()[at];
++    if (record.words.empty() || !Is(record.words[0], Tag::kObject)) continue;
++    const uint64_t number = reb::ObjectNumber(record.words[0]);
++    if (record.kind == reb::kRecordExit && (record.payload & 1) != 0) {
++      thrown.insert(number);
++    }
++    auto found = definitions_.find(number);
++    if (record.kind != reb::kRecordReturn || (record.payload >> 42 & 1) == 0 ||
++        found == definitions_.end()) {
++      continue;
++    }
++    size_t first = at;
++    while (first > 0 && records()[first - 1].kind != reb::kRecordCall &&
++           records()[first - 1].kind != reb::kRecordReturn &&
++           records()[first - 1].kind != reb::kRecordExit) {
++      --first;
++    }
++    if (found->second.record >= first) thrown.insert(number);
++  }
++  for (const auto& [number, definition] : definitions_) {
++    const HostRecord& entity = records()[definition.record];
++    if (entity.kind != reb::kRecordEntity || thrown.contains(number) ||
++        static_cast<EntityKind>(entity.words[0] >> 56) != EntityKind::kError) {
++      continue;
++    }
++    for (size_t index : definition.slots) {
++      const Words& words = records()[index].words;
++      size_t at = 1;
++      while (at < words.size()) {
++        if (Is(words[at], Tag::kAttributes)) ++at;
++        const std::string key = name_of(words, at);
++        SkipCell(words, &at);
++        size_t value = at;
++        if (key == "stack" && !Is(words[at], Tag::kNotKept)) {
++          note(&stacks_, number, Value(words, &value));
++        }
++        SkipCell(words, &at);
++      }
++    }
++  }
++  for (const HostRecord& record : records()) {
++    if (record.kind != reb::kRecordWrite || KindOf(record) != 14 ||
++        name_of(record.words, 0) != "Exception::CaptureStackTrace") {
++      continue;
++    }
++    size_t at = 0;
++    SkipCell(record.words, &at);
++    if (at + 1 >= record.words.size() || !Is(record.words[at], Tag::kObject)) {
++      continue;
++    }
++    const uint64_t number = reb::ObjectNumber(record.words[at++]);
++    if (Is(record.words[at], Tag::kNotKept)) continue;
++    note(&captured_stacks_, number, Value(record.words, &at));
++  }
++}
++
++void Replayer::MakeErrorsOfThisStack() {
++  auto make = [&](Stacks* stacks, const std::string& frames) {
++    auto found = stacks->find(frames);
++    if (found == stacks->end()) return;
++    const std::vector<uint64_t> numbers = std::move(found->second);
++    stacks->erase(found);
++    v8::HandleScope scope(isolate_);
++    for (uint64_t number : numbers) {
++      if (bound_.count(number) != 0) continue;
++      v8::Local<v8::Value> error = Entity(number);
++      // The stack of an object that is no error of V8's is put on it.
++      if (error->IsObject() && !error->IsNativeError()) {
++        CaptureStack(isolate_, error.As<v8::Object>(), frames);
++        made_with_stack_.insert(number);
++      }
++    }
++  };
++  if (!stacks_.empty()) make(&stacks_, FramesOfNewError(isolate_));
++  if (!captured_stacks_.empty()) {
++    make(&captured_stacks_, FramesOfCapture(isolate_));
++  }
++}
++
++// Whether the embedder had V8 report what the page threw out of the entry that
++// ends at |exit|. V8 makes a text of an object that is no error of its own then,
++// which asks the object for it. The recording does not say that it reported one:
++// what an object of the embedder's is asked for comes next in it, and what goes
++// on through the embedder to the page is not reported.
++bool Replayer::IsReported(size_t exit) {
++  if (exit >= records().size() || (records()[exit].payload & 1) == 0) {
++    return true;
++  }
++  const uint64_t thrown = records()[exit].words[0];
++  if (!Is(thrown, Tag::kObject)) return true;
++  auto found = definitions_.find(reb::ObjectNumber(thrown));
++  if (found == definitions_.end()) return true;
++  const EntityKind kind = static_cast<EntityKind>(
++      records()[found->second.record].words[0] >> 56);
++  if (kind == EntityKind::kError) return true;
++  size_t next = exit + 1;
++  while (next < records().size() && Skippable(records()[next])) ++next;
++  if (next < records().size()) {
++    const HostRecord& record = records()[next];
++    if (record.kind == reb::kRecordReturn &&
++        (record.payload >> 42 & 1) != 0 && record.words[0] == thrown) {
++      return false;
++    }
++    if (record.kind == reb::kRecordCall && record.words[0] == thrown) {
++      return true;
++    }
++  }
++  return kind != EntityKind::kHostObject;
++}
++
++// --- Calls that V8 refuses ---------------------------------------------------------
++
++// Whether the call |info|, on an object that is no object of the function's
++// interface, is the next thing the recording has.
++bool Replayer::IsNextCall(const v8::FunctionCallbackInfo<v8::Value>& info,
++                          int function) {
++  const size_t word = NextWord();
++  size_t next = RecordAt(word);
++  // V8 throws in the function of the page's that made the call. A light recording
++  // has no word of that.
++  if (word < stream_.words.size() && !stream_.light() &&
++      (IsRecordOf(stream_.words[word], v8::NativeRecordKind::kJsUnwind) ||
++       IsRecordOf(stream_.words[word], v8::NativeRecordKind::kJsCatch))) {
++    return false;
++  }
++  while (next < records().size() && Skippable(records()[next]) &&
++         records()[next].kind != reb::kRecordExit) {
++    ++next;
++  }
++  if (next == records().size() || records()[next].kind != reb::kRecordCall) {
++    return false;
++  }
++  const HostRecord& call = records()[next];
++  auto known = callback_of_.find(
++      {isolate_->GetCurrentContext()->Global()->GetIdentityHash(), function});
++  if (known != callback_of_.end() &&
++      known->second != (call.payload & ((uint64_t{1} << 42) - 1))) {
++    return false;
++  }
++  size_t at = 0;
++  const uint64_t receiver = call.words[at];
++  SkipCell(call.words, &at);
++  SkipCell(call.words, &at);
++  if (call.words[at] != static_cast<uint64_t>(info.Length())) return false;
++  if (!Is(receiver, Tag::kObject)) return !info.This()->IsObject();
++  auto bound = bound_.find(reb::ObjectNumber(receiver));
++  return bound == bound_.end()
++             ? info.This()->IsObject()
++             : bound->second.Get(isolate_)->StrictEquals(info.This());
++}
++
++bool Replayer::RefusesReceiver(
++    const v8::FunctionCallbackInfo<v8::Value>& info) {
++  if (info.IsConstructCall()) return false;
++  v8::HandleScope scope(isolate_);
++  const v8::Local<v8::Value> data = info.DataV2().As<v8::Value>();
++  if (!data->IsInt32()) return false;
++  const int function = data.As<v8::Int32>()->Value();
++  auto interface = interface_of_.find(function);
++  if (interface == interface_of_.end() ||
++      interface->second.Get(isolate_)->HasInstance(info.This()) ||
++      IsNextCall(info, function)) {
++    return false;
++  }
++  refused_ = true;
++  return true;
++}
++
++}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer-module.cc b/src/reb-replay/replayer-module.cc
 new file mode 100644
 index 00000000..72d1f7e6
@@ -2826,10 +3200,10 @@ index 00000000..72d1f7e6
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer-page.cc b/src/reb-replay/replayer-page.cc
 new file mode 100644
-index 00000000..1e02a5c6
+index 00000000..ccc8403f
 --- /dev/null
 +++ b/src/reb-replay/replayer-page.cc
-@@ -0,0 +1,725 @@
+@@ -0,0 +1,633 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3425,98 +3799,6 @@ index 00000000..1e02a5c6
 +  return descriptor;
 +}
 +
-+// The embedder makes some errors in the call that they belong to and hands them
-+// over later, as for a fetch() that fails or the reason of a signal. The
-+// recording has such an error where the page got it, with the frames of the call.
-+// It is made when the page has these frames.
-+void Replayer::FindStacks() {
-+  v8::HandleScope scope(isolate_);
-+  auto note = [&](uint64_t number, v8::Local<v8::Value> stack) {
-+    if (!stack->IsString()) return;
-+    const std::string text = *v8::String::Utf8Value(isolate_, stack);
-+    if (text.starts_with("\n    at ")) stacks_[text].push_back(number);
-+  };
-+  auto name_of = [&](const Words& words, size_t at) {
-+    return Unquoted(Reader(stream_, words, at).Cell());
-+  };
-+  // One that the page's code threw out of an entry is V8's own, and so are the
-+  // frames of one that the call throws in which it is defined.
-+  std::set<uint64_t> thrown;
-+  for (size_t at = 0; at < records().size(); ++at) {
-+    const HostRecord& record = records()[at];
-+    if (record.words.empty() || !Is(record.words[0], Tag::kObject)) continue;
-+    const uint64_t number = reb::ObjectNumber(record.words[0]);
-+    if (record.kind == reb::kRecordExit && (record.payload & 1) != 0) {
-+      thrown.insert(number);
-+    }
-+    auto found = definitions_.find(number);
-+    if (record.kind != reb::kRecordReturn || (record.payload >> 42 & 1) == 0 ||
-+        found == definitions_.end()) {
-+      continue;
-+    }
-+    size_t first = at;
-+    while (first > 0 && records()[first - 1].kind != reb::kRecordCall &&
-+           records()[first - 1].kind != reb::kRecordReturn &&
-+           records()[first - 1].kind != reb::kRecordExit) {
-+      --first;
-+    }
-+    if (found->second.record >= first) thrown.insert(number);
-+  }
-+  for (const auto& [number, definition] : definitions_) {
-+    const HostRecord& entity = records()[definition.record];
-+    if (entity.kind != reb::kRecordEntity || thrown.contains(number) ||
-+        static_cast<EntityKind>(entity.words[0] >> 56) != EntityKind::kError) {
-+      continue;
-+    }
-+    for (size_t index : definition.slots) {
-+      const Words& words = records()[index].words;
-+      size_t at = 1;
-+      while (at < words.size()) {
-+        if (Is(words[at], Tag::kAttributes)) ++at;
-+        const std::string key = name_of(words, at);
-+        SkipCell(words, &at);
-+        size_t value = at;
-+        if (key == "stack" && !Is(words[at], Tag::kNotKept)) {
-+          note(number, Value(words, &value));
-+        }
-+        SkipCell(words, &at);
-+      }
-+    }
-+  }
-+  for (const HostRecord& record : records()) {
-+    if (record.kind != reb::kRecordWrite || KindOf(record) != 14 ||
-+        name_of(record.words, 0) != "Exception::CaptureStackTrace") {
-+      continue;
-+    }
-+    size_t at = 0;
-+    SkipCell(record.words, &at);
-+    if (at + 1 >= record.words.size() || !Is(record.words[at], Tag::kObject)) {
-+      continue;
-+    }
-+    const uint64_t number = reb::ObjectNumber(record.words[at++]);
-+    if (thrown.contains(number) || Is(record.words[at], Tag::kNotKept)) continue;
-+    note(number, Value(record.words, &at));
-+  }
-+}
-+
-+void Replayer::MakeErrorsOfThisStack() {
-+  if (stacks_.empty()) return;
-+  auto found = stacks_.find(FramesOfNewError(isolate_));
-+  if (found == stacks_.end()) return;
-+  const std::vector<uint64_t> numbers = std::move(found->second);
-+  stacks_.erase(found);
-+  v8::HandleScope scope(isolate_);
-+  for (uint64_t number : numbers) {
-+    if (bound_.count(number) != 0) continue;
-+    v8::Local<v8::Value> error = Entity(number);
-+    // The stack of an object that is no error of V8's is put on it.
-+    if (error->IsObject() && !error->IsNativeError()) {
-+      (void)v8::Exception::CaptureStackTrace(Context(), error.As<v8::Object>());
-+      made_with_stack_.insert(number);
-+    }
-+  }
-+}
-+
 +// V8 asks for the time zone when a date is made, and keeps the answer. The
 +// embedder made one here, such as one of a message, that the page gets later: it
 +// is the next one the recording defines. One the page never gets asked too.
@@ -4034,10 +4316,10 @@ index 2ad77c32..85bf2efd 100644
      return v8::Local<v8::Value>();
    }
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
-index 693ff68f..4730c2af 100644
+index 693ff68f..36bb0a33 100644
 --- a/src/reb-replay/replayer.cc
 +++ b/src/reb-replay/replayer.cc
-@@ -70,21 +70,30 @@ Replayer::~Replayer() {
+@@ -70,21 +70,31 @@ Replayer::~Replayer() {
  void Replayer::Reset() {
    for (auto& entry : bound_) entry.second.Reset();
    for (auto& entry : privates_) entry.second.Reset();
@@ -4058,6 +4340,7 @@ index 693ff68f..4730c2af 100644
    guarded_.Reset();
 -  kept_.clear();
 +  regexp_realm_.Reset();
++  interface_of_.clear();
  }
  
  void Replayer::Attach(v8::Isolate* isolate) {
@@ -4070,7 +4353,7 @@ index 693ff68f..4730c2af 100644
    if (questions_.count(1) != 0) {
      isolate->SetModifyCodeGenerationFromStringsCallback(AskCodeGeneration);
    }
-@@ -113,10 +122,20 @@ void Replayer::Attach(v8::Isolate* isolate) {
+@@ -113,10 +123,20 @@ void Replayer::Attach(v8::Isolate* isolate) {
    }
  }
  
@@ -4091,7 +4374,7 @@ index 693ff68f..4730c2af 100644
    exit_of_.assign(records().size(), records().size());
    std::vector<size_t> open;
    uint64_t previous_entity = 0;
-@@ -125,6 +144,7 @@ void Replayer::Index() {
+@@ -125,6 +145,7 @@ void Replayer::Index() {
    // The first entity of the group before this record, 0 when there is none.
    uint64_t first_of_group = 0;
    double last_clock = 0;
@@ -4099,7 +4382,7 @@ index 693ff68f..4730c2af 100644
    for (size_t at = 0; at < records().size(); ++at) {
      const HostRecord& record = records()[at];
      switch (record.kind) {
-@@ -156,10 +176,24 @@ void Replayer::Index() {
+@@ -156,10 +177,24 @@ void Replayer::Index() {
        case reb::kRecordCall:
          if (record.payload >> 42 >= 5 && record.payload >> 42 <= 17 &&
              !record.words.empty() && Is(record.words[0], Tag::kObject)) {
@@ -4125,7 +4408,7 @@ index 693ff68f..4730c2af 100644
          if ((record.payload & 0xff) == 14 &&
              Unquoted(Cells(stream_, record)[0])
                  .starts_with("WasmStreaming::")) {
-@@ -177,6 +211,9 @@ void Replayer::Index() {
+@@ -177,6 +212,9 @@ void Replayer::Index() {
            continue;
          }
          break;
@@ -4135,7 +4418,7 @@ index 693ff68f..4730c2af 100644
        case reb::kRecordEnter:
          open.push_back(at);
          break;
-@@ -223,6 +260,7 @@ void Replayer::Index() {
+@@ -223,6 +261,7 @@ void Replayer::Index() {
      previous_is_group = false;
      first_of_group = 0;
    }
@@ -4143,7 +4426,7 @@ index 693ff68f..4730c2af 100644
  }
  
  // --- Where it is ---------------------------------------------------------------
-@@ -279,6 +317,7 @@ Address Replayer::NameCallback(Address callback, uint32_t kind) {
+@@ -279,6 +318,7 @@ Address Replayer::NameCallback(Address callback, uint32_t kind) {
      if (records()[at].payload >> 42 != kind) break;
      return static_cast<Address>(records()[at].payload & kLow42);
    }
@@ -4151,7 +4434,7 @@ index 693ff68f..4730c2af 100644
    // No such call: any number the recording cannot have.
    return static_cast<Address>(kLow42);
  }
-@@ -401,6 +440,7 @@ v8::Local<v8::Value> Replayer::Entity(uint64_t number) {
+@@ -401,6 +441,7 @@ v8::Local<v8::Value> Replayer::Entity(uint64_t number) {
  void Replayer::Bind(uint64_t number, v8::Local<v8::Value> value) {
    if (bound_.count(number) != 0) return;
    bound_[number].Reset(isolate_, value);
@@ -4159,7 +4442,7 @@ index 693ff68f..4730c2af 100644
    auto definition = definitions_.find(number);
    if (definition == definitions_.end()) return;
    const HostRecord& record = records()[definition->second.record];
-@@ -430,6 +470,29 @@ void Replayer::BindCell(uint64_t cell, v8::Local<v8::Value> value) {
+@@ -430,6 +471,29 @@ void Replayer::BindCell(uint64_t cell, v8::Local<v8::Value> value) {
    Bind(reb::ObjectNumber(cell), value);
  }
  
@@ -4189,7 +4472,7 @@ index 693ff68f..4730c2af 100644
  v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
    auto found = definitions_.find(number);
    if (found == definitions_.end()) {
-@@ -447,23 +510,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
+@@ -447,23 +511,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
    if (entity.kind == EntityKind::kHostObject &&
        (entity.name.empty() || entity.name.front() != '"') &&
        asked_by_name_.count(number) != 0) {
@@ -4214,7 +4497,7 @@ index 693ff68f..4730c2af 100644
    }
    if (entity.kind == EntityKind::kHostObject &&
        (entity.name.empty() || entity.name.front() != '"') &&
-@@ -576,6 +623,10 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
+@@ -576,6 +624,10 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
      case EntityKind::kView:
        return bind(MakeView(record, entity));
      case EntityKind::kPromise:
@@ -4225,7 +4508,7 @@ index 693ff68f..4730c2af 100644
        return bind(
            v8::Promise::Resolver::New(context).ToLocalChecked()->GetPromise());
      case EntityKind::kOther: {
-@@ -669,7 +720,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
+@@ -669,7 +721,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
      case EntityKind::kBoxed:
        return bind(MakeBoxed(record));
      case EntityKind::kProxy:
@@ -4234,7 +4517,7 @@ index 693ff68f..4730c2af 100644
      default:
        break;
    }
-@@ -753,7 +804,8 @@ v8::Local<v8::Value> Replayer::MakeView(const HostRecord& record,
+@@ -753,7 +805,8 @@ v8::Local<v8::Value> Replayer::MakeView(const HostRecord& record,
  
  v8::Local<v8::Value> Replayer::MakeError(const EntityRecord& entity,
                                           const Definition& definition) {
@@ -4244,7 +4527,7 @@ index 693ff68f..4730c2af 100644
    v8::Local<v8::String> message = v8::String::Empty(isolate_);
    bool has_message = false;
    for (size_t index : definition.slots) {
-@@ -775,6 +827,8 @@ v8::Local<v8::Value> Replayer::MakeError(const EntityRecord& entity,
+@@ -775,6 +828,8 @@ v8::Local<v8::Value> Replayer::MakeError(const EntityRecord& entity,
        SkipCell(words, &at);
      }
    }
@@ -4253,7 +4536,7 @@ index 693ff68f..4730c2af 100644
    const std::string name = Unquoted(entity.name);
    v8::Local<v8::Value> error;
    if (name == "Error") {
-@@ -799,16 +853,64 @@ v8::Local<v8::Value> Replayer::MakeError(const EntityRecord& entity,
+@@ -799,16 +854,64 @@ v8::Local<v8::Value> Replayer::MakeError(const EntityRecord& entity,
    }
    v8::Local<v8::Object> object = error.As<v8::Object>();
    if (!has_message) object->Delete(Context(), Text("message")).Check();
@@ -4321,7 +4604,7 @@ index 693ff68f..4730c2af 100644
      object->Set(Context(), Text("stack"), stack).Check();
    }
  }
-@@ -831,6 +933,7 @@ void Replayer::FillProperties(v8::Local<v8::Object> object,
+@@ -831,6 +934,7 @@ void Replayer::FillProperties(v8::Local<v8::Object> object,
        v8::Local<v8::Value> key = Value(words, &at);
        // The stack of an error is V8's own accessor, which V8 made with it.
        if (is_error && Is(words[at], Tag::kNotKept)) {
@@ -4329,7 +4612,7 @@ index 693ff68f..4730c2af 100644
          ++at;
          continue;
        }
-@@ -896,14 +999,10 @@ void Replayer::ApplyBuffer(const HostRecord& record,
+@@ -896,14 +1000,10 @@ void Replayer::ApplyBuffer(const HostRecord& record,
      Refuse("a change of memory without its three words", RecordAt(record.at));
    }
    if ((flags & 2) != 0) {
@@ -4348,7 +4631,7 @@ index 693ff68f..4730c2af 100644
      Refuse("the recording did not keep the bytes of a buffer the embedder "
             "changed",
             RecordAt(record.at));
-@@ -946,25 +1045,63 @@ std::shared_ptr<v8::BackingStore> Replayer::MemoryOf(size_t buffer_record) {
+@@ -946,25 +1046,63 @@ std::shared_ptr<v8::BackingStore> Replayer::MemoryOf(size_t buffer_record) {
    return StoreOf(buffer);
  }
  
@@ -4414,7 +4697,7 @@ index 693ff68f..4730c2af 100644
      ApplyBufferRecord(at);
      if (((record.payload >> 42) & 2) != 0) break;
      const std::shared_ptr<v8::BackingStore> store = MemoryOf(at);
-@@ -977,10 +1114,29 @@ bool Replayer::ChangesHere(std::vector<MemoryChange>* changes) {
+@@ -977,10 +1115,29 @@ bool Replayer::ChangesHere(std::vector<MemoryChange>* changes) {
      changes->push_back({record.payload & kLow42, offset, length,
                          static_cast<const uint8_t*>(store->Data()) + offset});
    }
@@ -4445,7 +4728,7 @@ index 693ff68f..4730c2af 100644
  bool Replayer::IsShared(size_t buffer_record) const {
    auto found =
        definitions_.find(records()[buffer_record].payload & kLow42);
-@@ -1030,6 +1186,7 @@ size_t Replayer::BeginAnswer(int function) {
+@@ -1030,6 +1187,7 @@ size_t Replayer::BeginAnswer(int function) {
    const size_t call = next - 1;
    pos_ = next;
    ++answered_;
@@ -4453,7 +4736,7 @@ index 693ff68f..4730c2af 100644
    if (function >= 0) {
      const uint64_t callback = records()[call].payload & kLow42;
      // One entry for each realm: the browser answers a function of an isolated
-@@ -1059,10 +1216,15 @@ size_t Replayer::MatchingReturn(size_t call) const {
+@@ -1059,10 +1217,15 @@ size_t Replayer::MatchingReturn(size_t call) const {
  void Replayer::EndAnswer(size_t call, bool interceptor, bool* declined,
                           v8::Local<v8::Value>* value, bool* threw) {
    const size_t end = MatchingReturn(call);
@@ -4470,7 +4753,7 @@ index 693ff68f..4730c2af 100644
    const HostRecord& result = records()[end];
    const uint64_t flags = result.payload >> 42;
    *declined = false;
-@@ -1079,7 +1241,9 @@ void Replayer::EndAnswer(size_t call, bool interceptor, bool* declined,
+@@ -1079,13 +1242,19 @@ void Replayer::EndAnswer(size_t call, bool interceptor, bool* declined,
    } else {
      pos_ = end;
      size_t at = 0;
@@ -4480,7 +4763,17 @@ index 693ff68f..4730c2af 100644
      *threw = (flags & 1) != 0;
    }
    pos_ = end + 1;
-@@ -1124,6 +1288,14 @@ v8::Intercepted Replayer::AnswerProperty(
+ }
+ 
+ void Replayer::AnswerCall(const v8::FunctionCallbackInfo<v8::Value>& info) {
++  if (std::exchange(refused_, false)) {
++    ThrowIllegalInvocation(isolate_);
++    return;
++  }
+   v8::HandleScope scope(isolate_);
+   const v8::Local<v8::Value> data = info.DataV2().As<v8::Value>();
+   const int function = data->IsInt32() ? data.As<v8::Int32>()->Value() : -1;
+@@ -1124,6 +1293,14 @@ v8::Intercepted Replayer::AnswerProperty(
        reinterpret_cast<const v8::PropertyCallbackInfo<v8::Value>&>(typed);
    if (quiet_) return v8::Intercepted::kNo;
    v8::HandleScope scope(isolate_);
@@ -4495,7 +4788,23 @@ index 693ff68f..4730c2af 100644
    const size_t index = BeginAnswer(-1);
    const HostRecord& call = records()[index];
    size_t at = 0;
-@@ -1287,6 +1459,14 @@ size_t Replayer::Play(size_t stop) {
+@@ -1148,6 +1325,15 @@ v8::Intercepted Replayer::AnswerProperty(
+   return v8::Intercepted::kYes;
+ }
+ 
++// Whether this replay says which objects |function| takes. V8 does so itself for
++// a global that is only described.
++bool Replayer::ChecksReceiverOf(int function,
++                                v8::Local<v8::FunctionTemplate> interface) {
++  if (g_replayer == nullptr) return false;
++  g_replayer->interface_of_[function].Reset(g_replayer->isolate_, interface);
++  return true;
++}
++
+ void Replayer::Call(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   // The walker asks a global that is only described whether it is secure. There
+   // is no recording then, and it has no answer.
+@@ -1287,6 +1473,14 @@ size_t Replayer::Play(size_t stop) {
        isolate_->DateTimeConfigurationChangeNotification(
            v8::Isolate::TimeZoneDetection::kSkip);
      }
@@ -4510,7 +4819,7 @@ index 693ff68f..4730c2af 100644
      if (IsWasmCall(record)) {
        EndWasmCall(index);
        continue;
-@@ -1306,9 +1486,11 @@ size_t Replayer::Play(size_t stop) {
+@@ -1306,9 +1500,11 @@ size_t Replayer::Play(size_t stop) {
          Enter(index);
          break;
        }
@@ -4523,7 +4832,7 @@ index 693ff68f..4730c2af 100644
        case reb::kRecordWrite: {
          v8::Context::Scope realm(RealmOf(record));
          Write(index);
-@@ -1323,36 +1505,22 @@ size_t Replayer::Play(size_t stop) {
+@@ -1323,36 +1519,22 @@ size_t Replayer::Play(size_t stop) {
          Label(record);
          break;
        case reb::kRecordCallback: {
@@ -4568,7 +4877,7 @@ index 693ff68f..4730c2af 100644
        default:
          Refuse("a record of kind " + Hex(record.kind, 2) + " out of place",
                 index);
-@@ -1395,32 +1563,8 @@ bool Replayer::IsNamedProperties(uint64_t number) const {
+@@ -1395,32 +1577,8 @@ bool Replayer::IsNamedProperties(uint64_t number) const {
               "WindowProperties";
  }
  
@@ -4602,7 +4911,7 @@ index 693ff68f..4730c2af 100644
    Play(records().size());
  }
  
-@@ -1431,7 +1575,10 @@ void Replayer::Enter(size_t index) {
+@@ -1431,7 +1589,10 @@ void Replayer::Enter(size_t index) {
      RunScript(index);
      return;
    }
@@ -4613,7 +4922,7 @@ index 693ff68f..4730c2af 100644
      if (((record.payload >> 8) & 1) != 0) {
        RunAutomaticMicrotasks(isolate_);
      } else {
-@@ -1442,45 +1589,37 @@ void Replayer::Enter(size_t index) {
+@@ -1442,45 +1603,37 @@ void Replayer::Enter(size_t index) {
    v8::Local<v8::Context> context = Context();
    size_t at = 0;
    const uint64_t callee_cell = record.words[0];
@@ -4679,7 +4988,7 @@ index 693ff68f..4730c2af 100644
      // An interface's constructor, which the embedder calls to make the object
      // that stands for one of its own, is the one the global has by that name.
      if (found.IsEmpty() && script == 0) {
-@@ -1513,10 +1652,15 @@ void Replayer::Enter(size_t index) {
+@@ -1513,10 +1666,15 @@ void Replayer::Enter(size_t index) {
    }
    const uint64_t count = record.words[at++];
    std::vector<v8::Local<v8::Value>> arguments;
@@ -4693,11 +5002,11 @@ index 693ff68f..4730c2af 100644
 +    }
    }
    v8::TryCatch try_catch(isolate_);
-+  try_catch.SetVerbose(true);
++  try_catch.SetVerbose(IsReported(exit_of_[index]));
    v8::Local<v8::Value> result;
    bool finished;
    if (kind == 1) {
-@@ -1565,7 +1709,9 @@ void Replayer::Settle(const HostRecord& record) {
+@@ -1565,7 +1723,9 @@ void Replayer::Settle(const HostRecord& record) {
    if (LetV8Settle(record)) return;
    size_t at = 0;
    v8::Local<v8::Value> promise = Value(record.words, &at);
@@ -4707,7 +5016,7 @@ index 693ff68f..4730c2af 100644
    if (!promise->IsPromise()) {
      Refuse("the embedder settled an object that is no promise",
             RecordAt(record.at));
-@@ -1594,6 +1740,7 @@ void Replayer::SetLevel(v8::Local<v8::Object> object, int64_t level) {
+@@ -1594,6 +1754,7 @@ void Replayer::SetLevel(v8::Local<v8::Object> object, int64_t level) {
  }
  
  void Replayer::Write(size_t index) {
@@ -4715,7 +5024,7 @@ index 693ff68f..4730c2af 100644
    const HostRecord& record = records()[index];
    const uint32_t kind = KindOf(record);
    if (kind == 14) {
-@@ -1606,10 +1753,11 @@ void Replayer::Write(size_t index) {
+@@ -1606,10 +1767,11 @@ void Replayer::Write(size_t index) {
    size_t at = 0;
    if (kind == 18 && Is(words[0], Tag::kObject) &&
        bound_.count(reb::ObjectNumber(words[0])) == 0) {
@@ -4731,7 +5040,7 @@ index 693ff68f..4730c2af 100644
    }
    v8::Local<v8::Value> target_value = Value(words, &at);
    if (!target_value->IsObject()) {
-@@ -1681,9 +1829,18 @@ void Replayer::Write(size_t index) {
+@@ -1681,9 +1843,18 @@ void Replayer::Write(size_t index) {
        }
        return;
      }
@@ -4751,7 +5060,7 @@ index 693ff68f..4730c2af 100644
      case 5:
        (void)target->SetPrototype(context, Value(words, &at));
        return;
-@@ -1697,24 +1854,8 @@ void Replayer::Write(size_t index) {
+@@ -1697,24 +1868,8 @@ void Replayer::Write(size_t index) {
        if (!Is(key, Tag::kObject)) {
          Refuse("a private property without its symbol", index);
        }
@@ -4778,7 +5087,7 @@ index 693ff68f..4730c2af 100644
        if (value->IsObject() &&
            Unquoted(ParseEntity(
                         stream_,
-@@ -1802,13 +1943,30 @@ void Replayer::WriteOther(size_t index) {
+@@ -1802,13 +1957,30 @@ void Replayer::WriteOther(size_t index) {
    const std::string name =
        *v8::String::Utf8Value(isolate_, Value(words, &at));
    v8::Local<v8::Value> target = Value(words, &at);
@@ -4810,32 +5119,34 @@ index 693ff68f..4730c2af 100644
      if (Is(words[at], Tag::kObject)) {
        v8::Local<v8::Value> function = Value(words, &at);
        if (function->IsFunction()) {
-@@ -1844,12 +2002,20 @@ void Replayer::WriteOther(size_t index) {
+@@ -1844,11 +2016,21 @@ void Replayer::WriteOther(size_t index) {
      }
    } else if (name == "Exception::CaptureStackTrace" && target->IsObject()) {
      v8::Local<v8::Object> object = target.As<v8::Object>();
+-    (void)v8::Exception::CaptureStackTrace(context, object);
+-    // The text stands here when the object had it before it crossed.
+-    if (at < words.size() && !Is(words[at], Tag::kNotKept)) {
+-      v8::Local<v8::Value> stack = Value(words, &at);
+-      if (stack->IsString()) GiveStack(object, stack.As<v8::String>());
 +    // The text stands here when the object had it before it crossed, and it has
 +    // it here as well when it was made where the page had these frames.
 +    const bool had_it = at < words.size();
 +    if (had_it && made_with_stack_.erase(reb::ObjectNumber(words[at - 1])) != 0) {
 +      return;
 +    }
-     (void)v8::Exception::CaptureStackTrace(context, object);
--    // The text stands here when the object had it before it crossed.
--    if (at < words.size() && !Is(words[at], Tag::kNotKept)) {
--      v8::Local<v8::Value> stack = Value(words, &at);
--      if (stack->IsString()) GiveStack(object, stack.As<v8::String>());
-+    if (!had_it) return;
-+    if (Is(words[at], Tag::kNotKept)) {
++    v8::Local<v8::Value> stack;
++    if (had_it && !Is(words[at], Tag::kNotKept)) stack = Value(words, &at);
++    const bool is_text = !stack.IsEmpty() && stack->IsString();
++    CaptureStack(isolate_, object,
++                 is_text ? *v8::String::Utf8Value(isolate_, stack) : "");
++    if (is_text) {
++      GiveStack(object, stack.As<v8::String>());
++    } else if (had_it && stack.IsEmpty()) {
 +      stacks_not_known_.emplace_back(isolate_, object);
-+      return;
      }
-+    v8::Local<v8::Value> stack = Value(words, &at);
-+    if (stack->IsString()) GiveStack(object, stack.As<v8::String>());
      return;
    } else if (name == "Isolate::InstallConditionalFeatures") {
-     isolate_->InstallConditionalFeatures(context);
-@@ -1865,26 +2031,16 @@ void Replayer::WriteOther(size_t index) {
+@@ -1865,26 +2047,16 @@ void Replayer::WriteOther(size_t index) {
      }
    } else if (name == "Promise::Then" && target->IsPromise()) {
      v8::Local<v8::Value> fulfilled = Value(words, &at);
@@ -4867,7 +5178,7 @@ index 693ff68f..4730c2af 100644
        return;
      }
    } else if (name == "Context::SetSecurityToken") {
-@@ -1934,7 +2090,7 @@ void Replayer::Get(size_t index) {
+@@ -1934,7 +2106,7 @@ void Replayer::Get(size_t index) {
        if (Is(global, Tag::kObject)) {
          const uint64_t number = reb::ObjectNumber(global);
          if (globals_.insert(number).second && globals_.size() > 1) {
@@ -4876,7 +5187,7 @@ index 693ff68f..4730c2af 100644
            if (context.IsEmpty()) {
              Refuse("the browser made a second realm in this thread", index);
            }
-@@ -1955,6 +2111,9 @@ void Replayer::Get(size_t index) {
+@@ -1955,6 +2127,9 @@ void Replayer::Get(size_t index) {
        result = holder.As<v8::Proxy>()->GetTarget();
      } else if (name == "Proxy::GetHandler" && holder->IsProxy()) {
        result = holder.As<v8::Proxy>()->GetHandler();
@@ -4886,7 +5197,7 @@ index 693ff68f..4730c2af 100644
      } else if (name == "Module::GetModuleNamespace") {
        result = NamespaceFor(index);
        known = !result.IsEmpty();
-@@ -1968,6 +2127,15 @@ void Replayer::Get(size_t index) {
+@@ -1968,6 +2143,15 @@ void Replayer::Get(size_t index) {
      const uint64_t key_cell = words[at];
      switch (kind) {
        case 1:
@@ -4902,7 +5213,7 @@ index 693ff68f..4730c2af 100644
          (void)object->Get(context, Value(words, &at)).ToLocal(&result);
          break;
        case 2:
-@@ -2011,6 +2179,10 @@ void Replayer::Get(size_t index) {
+@@ -2011,6 +2195,10 @@ void Replayer::Get(size_t index) {
  const ScriptRecord& Replayer::ScriptOfId(uint32_t id, size_t record) {
    auto found = stream_.scripts.find(id);
    if (found == stream_.scripts.end()) {
@@ -4913,7 +5224,7 @@ index 693ff68f..4730c2af 100644
      Refuse("the recording does not hold script " + std::to_string(id), record);
    }
    return found->second;
-@@ -2108,7 +2280,9 @@ void Replayer::RunScript(size_t index) {
+@@ -2108,7 +2296,9 @@ void Replayer::RunScript(size_t index) {
    if (id == 0) Refuse("a script without its number", index);
    // The receiver is the page's global.
    BindCell(record.words[1], GlobalOf(context));
@@ -4923,7 +5234,7 @@ index 693ff68f..4730c2af 100644
    v8::Local<v8::Script> script;
    auto known = bound_scripts_.find(reb::ObjectNumber(callee));
    if (known != bound_scripts_.end()) {
-@@ -2124,13 +2298,13 @@ void Replayer::RunScript(size_t index) {
+@@ -2124,13 +2314,13 @@ void Replayer::RunScript(size_t index) {
                                             : std::numeric_limits<size_t>::max();
    uint32_t first = 0;
    size_t first_at = to;
@@ -4942,7 +5253,7 @@ index 693ff68f..4730c2af 100644
    }
    // In a light recording it is the first that was named, not the first made.
    if (first != 0 && !stream_.light()) CompileNumber(first);
-@@ -2153,32 +2327,48 @@ void Replayer::RunScript(size_t index) {
+@@ -2153,32 +2343,48 @@ void Replayer::RunScript(size_t index) {
  }
  
  v8::Local<v8::Module> Replayer::ModuleOf(uint32_t id, size_t record) {
@@ -5000,7 +5311,7 @@ index 693ff68f..4730c2af 100644
  }
  
  void Replayer::Evaluate(uint32_t root, size_t record) {
-@@ -2186,10 +2376,22 @@ void Replayer::Evaluate(uint32_t root, size_t record) {
+@@ -2186,10 +2392,22 @@ void Replayer::Evaluate(uint32_t root, size_t record) {
    std::erase(imported_, root);
    v8::TryCatch try_catch(isolate_);
    v8::Local<v8::Value> promise;
@@ -5024,7 +5335,7 @@ index 693ff68f..4730c2af 100644
  }
  
  // --- What V8 asks ---------------------------------------------------------------------------
-@@ -2245,11 +2447,13 @@ v8::MaybeLocal<v8::Promise> Replayer::AskImport(v8::Local<v8::Context>,
+@@ -2245,11 +2463,13 @@ v8::MaybeLocal<v8::Promise> Replayer::AskImport(v8::Local<v8::Context>,
                                                  v8::Local<v8::String>,
                                                  v8::Local<v8::FixedArray>) {
    Replayer* self = Current();
@@ -5040,7 +5351,7 @@ index 693ff68f..4730c2af 100644
    size_t at = words.size() - 1;
    if (!Is(words[at], Tag::kObject)) return {};
    if (module != 0) {
-@@ -2309,8 +2513,11 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
+@@ -2309,8 +2529,11 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
    const size_t index = self->NextQuestion(14);
    const Words& words = self->records()[index].words;
    const int64_t answer = reb::IntValue(words.back());
@@ -5053,7 +5364,7 @@ index 693ff68f..4730c2af 100644
    }
    return self->ModuleOf(static_cast<uint32_t>(answer), index);
  }
-@@ -2319,10 +2526,9 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
+@@ -2319,10 +2542,9 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
  // everything up to the end of its task.
  void Replayer::PlayMicrotask() {
    v8::HandleScope scope(isolate_);
@@ -5065,7 +5376,7 @@ index 693ff68f..4730c2af 100644
    pos_ = RecordAt(word);
    std::vector<uint64_t> handed;
    if (!queued_microtasks_.empty()) {
-@@ -2333,7 +2539,11 @@ void Replayer::PlayMicrotask() {
+@@ -2333,7 +2555,11 @@ void Replayer::PlayMicrotask() {
      Play(EndOfLightMicrotask(handed));
      return;
    }
@@ -5079,7 +5390,7 @@ index 693ff68f..4730c2af 100644
  
  void Replayer::Microtask(void*) { Current()->PlayMicrotask(); }
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
-index 96926d2f..35e44bd9 100644
+index 96926d2f..1929f4aa 100644
 --- a/src/reb-replay/replayer.h
 +++ b/src/reb-replay/replayer.h
 @@ -20,6 +20,7 @@
@@ -5142,8 +5453,21 @@ index 96926d2f..35e44bd9 100644
  
    // Runs one task V8 has posted to its own thread, such as the end of a
    // compilation. False when none is waiting.
-@@ -194,13 +211,44 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -136,6 +153,8 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+ 
+   // Data: the number of the function, or undefined for one that has none.
+   static void Call(const v8::FunctionCallbackInfo<v8::Value>& info);
++  static bool ChecksReceiverOf(int function,
++                               v8::Local<v8::FunctionTemplate> interface);
+   // V8 gives the embedder a response to compile as it arrives.
+   static void Compile(const v8::FunctionCallbackInfo<v8::Value>& info);
+   static bool MayAccess(v8::Local<v8::Context> context,
+@@ -192,15 +211,48 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+   // --- V8's questions to a replay ---
+   Address NameCallback(Address callback, uint32_t kind) override;
    bool Quiet() const override { return quiet_; }
++  bool RefusesReceiver(
++      const v8::FunctionCallbackInfo<v8::Value>& info) override;
    void OnPageRuns() override;
    bool ChangesHere(std::vector<MemoryChange>* changes) override;
 +  MemoryHolder HolderHere(uint64_t number, MemoryHolder holder) override;
@@ -5189,7 +5513,7 @@ index 96926d2f..35e44bd9 100644
    bool OnStackCheck(Isolate* isolate, Tagged<Object>* result) override;
  
    // Functions of the embedder that stood for the same recorded function, by the
-@@ -212,6 +260,8 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -212,6 +264,8 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    // Records of the embedder that were played, and calls that were answered.
    size_t played() const { return played_; }
    size_t answered() const { return answered_; }
@@ -5198,7 +5522,7 @@ index 96926d2f..35e44bd9 100644
    // Microtasks of the embedder in a light recording, which does not say where
    // each ends: what the embedder did up to the page's next crossing was taken
    // for its.
-@@ -230,6 +280,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -230,6 +284,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
      std::vector<size_t> buffers;
      // 1 sealed and 2 frozen, when it crossed so.
      int64_t level = 0;
@@ -5206,7 +5530,7 @@ index 96926d2f..35e44bd9 100644
    };
    using Words = std::vector<uint64_t>;
  
-@@ -258,9 +309,22 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -258,9 +313,25 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    v8::Local<v8::String> Text(const std::string& utf8);
    v8::Local<v8::Value> Entity(uint64_t number);
    v8::Local<v8::Value> Materialize(uint64_t number);
@@ -5224,12 +5548,15 @@ index 96926d2f..35e44bd9 100644
    void GiveStack(v8::Local<v8::Object> object, v8::Local<v8::String> stack);
 +  void FindStacks();
 +  void MakeErrorsOfThisStack();
++  bool IsReported(size_t exit);
++  bool IsNextCall(const v8::FunctionCallbackInfo<v8::Value>& info,
++                  int function);
 +  void MakeDateOf(size_t question);
 +  void EndWait(size_t index);
    void FillProperties(v8::Local<v8::Object> object,
                        const Definition& definition);
    void FillElements(v8::Local<v8::Array> array, const Definition& definition);
-@@ -271,8 +335,12 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -271,8 +342,12 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    v8::Local<v8::Value> MakeView(const HostRecord& record,
                                  const EntityRecord& entity);
    v8::Local<v8::Value> MakeBoxed(const HostRecord& record);
@@ -5242,7 +5569,7 @@ index 96926d2f..35e44bd9 100644
    void ApplyBufferRecord(size_t index);
    bool IsShared(size_t buffer_record) const;
    std::shared_ptr<v8::BackingStore> MemoryOf(size_t buffer_record);
-@@ -293,15 +361,53 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -293,15 +368,53 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    void AskForAccess(const HostRecord& record);
    size_t Play(size_t stop);
    void PlayStrayTasks();
@@ -5299,7 +5626,7 @@ index 96926d2f..35e44bd9 100644
    v8::Local<v8::Value> MakeHandler(const EntityRecord& entity,
                                     const Definition& definition);
    v8::Local<v8::Object> DocumentOf(v8::Local<v8::Context> context);
-@@ -311,9 +417,39 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -311,9 +424,39 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    // object it did it to.
    v8::Local<v8::Context> RealmOf(const HostRecord& record);
    v8::Local<v8::Context> RealmOfWrapper(size_t index, const std::string& name);
@@ -5339,7 +5666,7 @@ index 96926d2f..35e44bd9 100644
    // True when the record is V8's own to settle, the promise of a compilation,
    // and V8 has now done so.
    bool LetV8Settle(const HostRecord& record);
-@@ -330,6 +466,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -330,6 +473,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    v8::Local<v8::String> SourceOf(const ScriptRecord& script, size_t record);
    v8::Local<v8::UnboundScript> UnboundOf(uint32_t id, size_t record);
    v8::Local<v8::Module> ModuleOf(uint32_t id, size_t record);
@@ -5347,7 +5674,7 @@ index 96926d2f..35e44bd9 100644
    void Instantiate(uint32_t root, size_t record);
    void Evaluate(uint32_t root, size_t record);
    uint32_t ScriptOfFunction(uint64_t number) const;
-@@ -362,10 +499,72 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -362,10 +506,72 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    void PlayMicrotask();
    std::vector<uint64_t> HandedTo(size_t record) const;
    void EndWasmCall(size_t record);
@@ -5420,7 +5747,7 @@ index 96926d2f..35e44bd9 100644
    const Stream& stream_;
    ReplayHost* const host_;
    v8::Isolate* isolate_ = nullptr;
-@@ -381,6 +580,11 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -381,6 +587,11 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    // with, and what gives a compiled one its result, by the number of the call.
    size_t past_wasm_call_ = 0;
    std::map<uint64_t, std::function<void()>> held_wasm_calls_;
@@ -5432,7 +5759,7 @@ index 96926d2f..35e44bd9 100644
    std::map<uint64_t, Definition> definitions_;
    std::vector<bool> group_buffer_;
    // Whether the recording has changes of memory that no group holds, and of
-@@ -390,22 +594,78 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -390,22 +601,81 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    // Records that say how an object was when it crossed.
    std::set<const HostRecord*> levels_;
    std::vector<bool> applied_;
@@ -5442,8 +5769,11 @@ index 96926d2f..35e44bd9 100644
 +  std::vector<size_t> entry_ends_;  // of the entries V8 runs, innermost last
 +  bool in_call_ = false;  // page code called the embedder, which has not returned
 +  std::map<uint64_t, Described> described_;
-+  // Errors by the frames of their stack, until the page is where it has these.
-+  std::map<std::string, std::vector<uint64_t>> stacks_;
++  // Errors by the frames of their stack, until the page is where it has these:
++  // V8's own, and others that the embedder had V8 capture the stack for.
++  using Stacks = std::map<std::string, std::vector<uint64_t>>;
++  Stacks stacks_;
++  Stacks captured_stacks_;
 +  // Those that are no errors of V8's and were made there: they have their stack.
 +  std::set<uint64_t> made_with_stack_;
 +  // Errors with a stack that the recording does not say all of, until the page
@@ -5513,7 +5843,7 @@ index 96926d2f..35e44bd9 100644
    std::map<uint64_t, v8::Global<v8::Script>> bound_scripts_;
    std::vector<uint32_t> instantiated_;
    // The compilation the embedder was handed last, and the ones it feeds by the
-@@ -416,6 +676,10 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -416,11 +686,19 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    // What Evaluate() gave the embedder last and it has not used yet, and the
    // modules that import() asked for and it has not evaluated yet.
    v8::Global<v8::Promise> evaluation_;
@@ -5524,6 +5854,15 @@ index 96926d2f..35e44bd9 100644
    std::vector<uint32_t> imported_;
    // The promise of each import(), and the module it asked for.
    std::unordered_map<uint64_t, uint32_t> imports_;
+   std::vector<uint64_t> forced_names_;
+   bool quiet_ = false;
++  // The interfaces whose objects the functions take, by the functions' numbers,
++  // and whether V8 refused the receiver of the call it makes now.
++  std::map<int, v8::Global<v8::FunctionTemplate>> interface_of_;
++  bool refused_ = false;
+   std::map<std::pair<int, int>, uint64_t> callback_of_;
+   std::map<uint64_t, std::vector<int>> functions_of_;
+   std::vector<double> clock_;
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
 index 3c635469..5a303694 100644
 --- a/src/reb-replay/session.cc

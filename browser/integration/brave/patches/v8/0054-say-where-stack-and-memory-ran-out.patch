@@ -1,0 +1,3454 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index 9437248a..ed4c1e74 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -4444,6 +4444,8 @@ v8_header_set("v8_internal_headers") {
+     "src/execution/reb-host-call.h",
+     "src/execution/reb-host-inputs-format.h",
+     "src/execution/reb-host-inputs.h",
++    "src/execution/reb-memory-request.h",
++    "src/execution/reb-page-variables.h",
+     "src/execution/reb-recorder.h",
+     "src/execution/reb-replay-hooks.h",
+     "src/execution/simulator-base.h",
+@@ -6437,6 +6439,8 @@ v8_cluster_source_set("v8_base_without_compiler") {
+     "src/execution/protectors.cc",
+     "src/execution/reb-call-places.cc",
+     "src/execution/reb-host-inputs.cc",
++    "src/execution/reb-memory-request.cc",
++    "src/execution/reb-page-variables.cc",
+     "src/execution/reb-recorder.cc",
+     "src/execution/simulator-base.cc",
+     "src/execution/stack-guard.cc",
+@@ -8975,6 +8979,8 @@ if (!is_component_build && is_posix) {
+       "src/reb-replay/follower-variables.cc",
+       "src/reb-replay/follower.cc",
+       "src/reb-replay/follower.h",
++      "src/reb-replay/full-stack.cc",
++      "src/reb-replay/full-stack.h",
+       "src/reb-replay/global-shape.cc",
+       "src/reb-replay/global-shape.h",
+       "src/reb-replay/json.cc",
+@@ -8998,6 +9004,8 @@ if (!is_component_build && is_posix) {
+       "src/reb-replay/replayer-wasm.cc",
+       "src/reb-replay/replayer.cc",
+       "src/reb-replay/replayer.h",
++      "src/reb-replay/roomy-allocator.cc",
++      "src/reb-replay/roomy-allocator.h",
+       "src/reb-replay/session.cc",
+       "src/reb-replay/session.h",
+       "src/reb-replay/state-file.cc",
+diff --git a/src/builtins/builtins-arraybuffer.cc b/src/builtins/builtins-arraybuffer.cc
+index 6b9379d3..5b37a714 100644
+--- a/src/builtins/builtins-arraybuffer.cc
++++ b/src/builtins/builtins-arraybuffer.cc
+@@ -7,6 +7,7 @@
+ #include "src/builtins/builtins.h"
+ #include "src/execution/protectors-inl.h"
+ #include "src/execution/protectors.h"
++#include "src/execution/reb-memory-request.h"
+ #include "src/handles/maybe-handles-inl.h"
+ #include "src/logging/counters.h"
+ #include "src/numbers/conversions.h"
+@@ -86,8 +87,12 @@ TryAllocateBackingStore(Isolate* isolate, SharedFlag shared,
+   }
+ 
+   if (!resizable) {
+-    backing_store =
+-        BackingStore::Allocate(isolate, byte_length, shared, initialized);
++    RebMemoryRequest request(isolate, RebMemoryRequest::kBuffer, byte_length);
++    if (!request.refused()) {
++      backing_store =
++          BackingStore::Allocate(isolate, byte_length, shared, initialized);
++    }
++    if (!backing_store) request.NoteRefused();
+   } else {
+     if (!TryNumberToSize(*max_length, &max_byte_length) ||
+         max_byte_length > max_allocatable) {
+@@ -105,9 +110,14 @@ TryAllocateBackingStore(Isolate* isolate, SharedFlag shared,
+     if (maybe_range_error.has_value()) {
+       return {nullptr, maybe_range_error.value()};
+     }
+-    backing_store = BackingStore::TryAllocateAndPartiallyCommitMemory(
+-        isolate, byte_length, max_byte_length, page_size, initial_pages,
+-        max_pages, WasmMemoryFlag::kNotWasm, shared);
++    RebMemoryRequest request(isolate, RebMemoryRequest::kBuffer,
++                             max_byte_length);
++    if (!request.refused()) {
++      backing_store = BackingStore::TryAllocateAndPartiallyCommitMemory(
++          isolate, byte_length, max_byte_length, page_size, initial_pages,
++          max_pages, WasmMemoryFlag::kNotWasm, shared);
++    }
++    if (!backing_store) request.NoteRefused();
+   }
+ 
+   // Range errors bailed out earlier; only the failing allocation needs to be
+@@ -585,8 +595,12 @@ static Tagged<Object> ResizeHelper(BuiltinArguments args, Isolate* isolate,
+     // [RAB] NOTE: Neither creation of the new Data Block nor copying from the
+     // old Data Block are observable. Implementations reserve the right to
+     // implement this method as in-place growth or shrinkage.
+-    if (backing_store->ResizeInPlace(isolate, new_byte_length) !=
+-        BackingStore::ResizeOrGrowResult::kSuccess) {
++    RebMemoryRequest request(isolate, RebMemoryRequest::kBuffer,
++                             new_byte_length);
++    if (request.refused() ||
++        backing_store->ResizeInPlace(isolate, new_byte_length) !=
++            BackingStore::ResizeOrGrowResult::kSuccess) {
++      request.NoteRefused();
+       THROW_NEW_ERROR_RETURN_FAILURE(
+           isolate, NewRangeError(MessageTemplate::kOutOfMemory,
+                                  isolate->factory()->NewStringFromAsciiChecked(
+@@ -611,8 +625,13 @@ static Tagged<Object> ResizeHelper(BuiltinArguments args, Isolate* isolate,
+     array_buffer->set_byte_length(new_byte_length);
+   } else {
+     // [GSAB] (Detailed description of the algorithm omitted.)
+-    auto result = backing_store->GrowInPlace(isolate, new_byte_length);
++    RebMemoryRequest request(isolate, RebMemoryRequest::kBuffer,
++                             new_byte_length);
++    auto result = request.refused()
++                      ? BackingStore::ResizeOrGrowResult::kFailure
++                      : backing_store->GrowInPlace(isolate, new_byte_length);
+     if (result == BackingStore::ResizeOrGrowResult::kFailure) {
++      request.NoteRefused();
+       THROW_NEW_ERROR_RETURN_FAILURE(
+           isolate, NewRangeError(MessageTemplate::kOutOfMemory,
+                                  isolate->factory()->NewStringFromAsciiChecked(
+@@ -796,11 +815,16 @@ Tagged<Object> ArrayBufferTransfer(Isolate* isolate,
+       // 9. Let newBuffer be ? AllocateArrayBuffer(%ArrayBuffer%, newByteLength,
+       //    newMaxByteLength).
+       DirectHandle<JSArrayBuffer> new_buffer;
+-      MaybeDirectHandle<JSArrayBuffer> result =
+-          isolate->factory()->NewJSArrayBufferAndBackingStore(
+-              new_byte_length, new_max_byte_length, InitializedFlag{false},
+-              resizable);
++      RebMemoryRequest request(isolate, RebMemoryRequest::kBuffer,
++                               new_max_byte_length);
++      MaybeDirectHandle<JSArrayBuffer> result;
++      if (!request.refused()) {
++        result = isolate->factory()->NewJSArrayBufferAndBackingStore(
++            new_byte_length, new_max_byte_length, InitializedFlag{false},
++            resizable);
++      }
+       if (!result.ToHandle(&new_buffer)) {
++        request.NoteRefused();
+         THROW_NEW_ERROR_RETURN_FAILURE(
+             isolate,
+             NewRangeError(MessageTemplate::kArrayBufferAllocationFailed));
+diff --git a/src/builtins/builtins-typed-array.cc b/src/builtins/builtins-typed-array.cc
+index 5247000c..aa349966 100644
+--- a/src/builtins/builtins-typed-array.cc
++++ b/src/builtins/builtins-typed-array.cc
+@@ -8,6 +8,7 @@
+ #include "src/builtins/builtins-utils-inl.h"
+ #include "src/builtins/builtins.h"
+ #include "src/common/message-template.h"
++#include "src/execution/reb-memory-request.h"
+ #include "src/logging/counters.h"
+ #include "src/objects/elements-kind.h"
+ #include "src/objects/elements.h"
+@@ -597,10 +598,14 @@ BUILTIN(Uint8ArrayFromBase64) {
+     }
+   }
+ 
+-  MaybeDirectHandle<JSArrayBuffer> result_buffer =
+-      isolate->factory()->NewJSArrayBufferAndBackingStore(
+-          output_length, InitializedFlag{false});
++  RebMemoryRequest request(isolate, RebMemoryRequest::kBuffer, output_length);
++  MaybeDirectHandle<JSArrayBuffer> result_buffer;
++  if (!request.refused()) {
++    result_buffer = isolate->factory()->NewJSArrayBufferAndBackingStore(
++        output_length, InitializedFlag{false});
++  }
+   if (!result_buffer.ToHandle(&buffer)) {
++    request.NoteRefused();
+     THROW_NEW_ERROR_RETURN_FAILURE(
+         isolate, NewRangeError(MessageTemplate::kOutOfMemory,
+                                isolate->factory()->NewStringFromAsciiChecked(
+@@ -916,11 +921,15 @@ BUILTIN(Uint8ArrayFromHex) {
+ 
+   size_t output_length = (input_length / 2);
+ 
+-  MaybeDirectHandle<JSArrayBuffer> result_buffer =
+-      isolate->factory()->NewJSArrayBufferAndBackingStore(
+-          output_length, InitializedFlag{false});
++  RebMemoryRequest request(isolate, RebMemoryRequest::kBuffer, output_length);
++  MaybeDirectHandle<JSArrayBuffer> result_buffer;
++  if (!request.refused()) {
++    result_buffer = isolate->factory()->NewJSArrayBufferAndBackingStore(
++        output_length, InitializedFlag{false});
++  }
+ 
+   if (!result_buffer.ToHandle(&buffer)) {
++    request.NoteRefused();
+     THROW_NEW_ERROR_RETURN_FAILURE(
+         isolate, NewRangeError(MessageTemplate::kOutOfMemory,
+                                isolate->factory()->NewStringFromAsciiChecked(
+diff --git a/src/deoptimizer/translated-state.h b/src/deoptimizer/translated-state.h
+index ee52cf3c..f359a5b7 100644
+--- a/src/deoptimizer/translated-state.h
++++ b/src/deoptimizer/translated-state.h
+@@ -71,6 +71,11 @@ class TranslatedValue {
+ 
+   bool IsMaterializedObject() const;
+   bool IsMaterializableByDebugger() const;
++  // Whether it is a number, for which GetValue makes no object but the number.
++  bool HoldsNumber() const {
++    return kind() == kInt32 || kind() == kInt64 || kind() == kUint32 ||
++           kind() == kFloat || kind() == kDouble || kind() == kHoleyDouble;
++  }
+ 
+  private:
+   friend class TranslatedState;
+diff --git a/src/execution/execution.cc b/src/execution/execution.cc
+index 68da422d..4a33d8c8 100644
+--- a/src/execution/execution.cc
++++ b/src/execution/execution.cc
+@@ -12,6 +12,7 @@
+ #include "src/objects/js-function-inl.h"
+ #include "src/objects/shared-function-info-inl.h"
+ #include "src/execution/reb-recorder.h"
++#include "src/execution/reb-replay-hooks.h"
+ #include "src/execution/frames.h"
+ #include "src/execution/isolate-inl.h"
+ #include "src/execution/vm-state-inl.h"
+@@ -454,6 +455,9 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> InvokeUnrecorded(
+       isolate, params.execution_target == Execution::Target::kCallable
+                    ? interpreter::RebTaskKind::kEmbedderCall
+                    : interpreter::RebTaskKind::kNone);
++  if (RebReplayHooks* hooks = RebReplayHooks::Get(); V8_UNLIKELY(hooks)) {
++    hooks->OnCallOfPage();
++  }
+ 
+   // Placeholder for return value.
+   Tagged<Object> value;
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index 3fbf08b6..c4fc089d 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -2778,15 +2778,7 @@ Tagged<Object> Isolate::StackOverflow() {
+     FATAL("Aborting on stack overflow");
+   }
+ 
+-  if (V8_UNLIKELY(reb_recorder_.recording()) && reb_host_inputs_ != nullptr) {
+-    // The outside input recording (--reb-recording): the page was told that the
+-    // stack ran out.
+-    const uint64_t limit = uint64_t{static_cast<uint32_t>(v8_flags.stack_size)} * KB;
+-    const Address position = GetCurrentStackPosition();
+-    const Address climit = stack_guard()->real_climit();
+-    reb_host_inputs_->RecordStackOverflow(
+-        limit + (climit > position ? climit - position : 0), limit);
+-  }
++  RebHostInputs::NoteStackOverflow(this);
+ 
+ #if USE_SIMULATOR
+   // Adjust the stack limit back to the real limit in case it was temporarily
+diff --git a/src/execution/messages.cc b/src/execution/messages.cc
+index 5144c72f..c758a68b 100644
+--- a/src/execution/messages.cc
++++ b/src/execution/messages.cc
+@@ -15,6 +15,7 @@
+ #include "src/execution/isolate-inl.h"
+ #include "src/execution/isolate.h"
+ #include "src/execution/reb-host-call.h"
++#include "src/execution/reb-host-inputs.h"
+ #include "src/execution/reb-replay-hooks.h"
+ #include "src/handles/maybe-handles.h"
+ #include "src/logging/runtime-call-stats-scope.h"
+@@ -303,6 +304,8 @@ MaybeDirectHandle<JSAny> ErrorUtils::FormatStackTrace(
+ 
+   const bool in_recursion = isolate->formatting_stack_trace();
+   const bool has_overflowed = i::StackLimitCheck{isolate}.HasOverflowed();
++  // The page's own formatter does not run then.
++  if (has_overflowed && !in_recursion) RebHostInputs::NoteStackOverflow(isolate);
+   DirectHandle<NativeContext> error_context;
+   if (!in_recursion && !has_overflowed &&
+       error->GetCreationContext(isolate).ToHandle(&error_context)) {
+diff --git a/src/execution/reb-call-places.cc b/src/execution/reb-call-places.cc
+index 6673693e..25537e21 100644
+--- a/src/execution/reb-call-places.cc
++++ b/src/execution/reb-call-places.cc
+@@ -6,6 +6,7 @@
+ #include "src/execution/reb-call-places.h"
+ 
+ #include <algorithm>
++#include <vector>
+ 
+ #include "src/base/hashing.h"
+ #include "src/base/memory.h"
+@@ -29,12 +30,25 @@ namespace {
+ constexpr uint32_t kJavaScript = 1;
+ constexpr uint32_t kWasm = 2;
+ 
+-// An offset in |bytecode| that every way to run it agrees on, counted from the
+-// first bytecode a compiler made of the source. Two things move it. Under
+-// --reb-recording each function starts with a TraceEnter. And when a bytecode
+-// has a Wide or ExtraWide prefix, the interpreter's frame stands behind the
+-// prefix, while the other compilers say where the prefix is.
+-uint32_t PlainOffset(Tagged<AbstractCode> code, int offset) {
++v8::NativeCallPlace PlaceIn(Tagged<SharedFunctionInfo> shared,
++                            Tagged<AbstractCode> code, int offset) {
++  v8::NativeCallPlace place;
++  place.kind = kJavaScript;
++  place.script_id = static_cast<uint32_t>(Cast<Script>(shared->script())->id());
++  place.function =
++      static_cast<uint32_t>(shared->function_literal_id(kRelaxedLoad));
++  place.offset = RebCallPlaces::PlainOffset(code, offset);
++  place.start = static_cast<uint32_t>(std::max(shared->StartPosition(), 0));
++  return place;
++}
++
++}  // namespace
++
++// Counted from the first bytecode a compiler made of the source. Two things move
++// it. Under --reb-recording each function starts with a TraceEnter. And when a
++// bytecode has a Wide or ExtraWide prefix, the interpreter's frame stands behind
++// the prefix, while the other compilers say where the prefix is.
++uint32_t RebCallPlaces::PlainOffset(Tagged<AbstractCode> code, int offset) {
+   const int start =
+       v8_flags.reb_recording ? interpreter::kRebTraceEnterSize : 0;
+   // A stack check at the entry of a function is before the first bytecode.
+@@ -50,26 +64,10 @@ uint32_t PlainOffset(Tagged<AbstractCode> code, int offset) {
+   return static_cast<uint32_t>(offset - start);
+ }
+ 
+-// Whether |shared| is a function of a script. V8's builtins are not: a
+-// compiler may inline Array.prototype.map or leave it a call.
+-bool IsOfScript(Tagged<SharedFunctionInfo> shared) {
++bool RebCallPlaces::IsOfScript(Tagged<SharedFunctionInfo> shared) {
+   return !shared->HasBuiltinId() && IsScript(shared->script());
+ }
+ 
+-v8::NativeCallPlace PlaceIn(Tagged<SharedFunctionInfo> shared,
+-                            Tagged<AbstractCode> code, int offset) {
+-  v8::NativeCallPlace place;
+-  place.kind = kJavaScript;
+-  place.script_id = static_cast<uint32_t>(Cast<Script>(shared->script())->id());
+-  place.function =
+-      static_cast<uint32_t>(shared->function_literal_id(kRelaxedLoad));
+-  place.offset = PlainOffset(code, offset);
+-  place.start = static_cast<uint32_t>(std::max(shared->StartPosition(), 0));
+-  return place;
+-}
+-
+-}  // namespace
+-
+ size_t RebCallPlaces::Hash::operator()(const v8::NativeCallPlace& place) const {
+   return base::hash_combine(place.kind, place.script_id, place.function,
+                             place.offset);
+@@ -222,37 +220,72 @@ uint64_t RebCallPlaces::Walk(bool remember, DirectHandle<Script>* new_script) {
+   return 0;
+ }
+ 
+-uint64_t RebCallPlaces::CountFunctions() const {
+-  uint64_t count = 0;
+-  // A deep stack is one function calling itself, so most frames stand at the
+-  // address of the one before.
++RebCallPlaces::Stack RebCallPlaces::ReadStack() const {
++  Stack stack;
++  StackFrameIterator it(isolate_);
++  auto add = [&](const v8::NativeCallPlace& place) {
++    if (stack.end == kNullAddress) {
++      stack.place = place;
++      stack.end = it.frame()->sp();
++    }
++    ++(place.kind == kWasm ? stack.wasm_functions : stack.functions);
++    stack.places = base::hash_combine(stack.places, place.kind, place.function,
++                                      place.start, place.offset);
++  };
++  // A deep stack is one function calling itself, so most frames of compiled code
++  // stand at the address of the one before. The innermost is first.
+   Address last_pc = kNullAddress;
+-  uint32_t last_functions = 0;
+-  for (StackFrameIterator it(isolate_); !it.done(); it.Advance()) {
++  std::vector<v8::NativeCallPlace> last;
++  for (; !it.done(); it.Advance()) {
+     StackFrame* frame = it.frame();
+-    if (!frame->is_javascript()) continue;
+-    if (frame->is_interpreted() || frame->is_baseline()) {
+-      Tagged<JSFunction> function = JavaScriptFrame::cast(frame)->function();
+-      if (IsOfScript(function->shared())) ++count;
++    if (frame->is_interpreted()) {
++      InterpretedFrame* plain = InterpretedFrame::cast(frame);
++      Tagged<SharedFunctionInfo> shared = plain->function()->shared();
++      if (!IsOfScript(shared)) continue;
++      add(PlaceIn(shared, Cast<AbstractCode>(plain->GetBytecodeArray()),
++                  plain->GetBytecodeOffset()));
+       continue;
+     }
++    bool read = frame->is_javascript();
++#if V8_ENABLE_WEBASSEMBLY
++    read = read || frame->is_wasm();
++#endif  // V8_ENABLE_WEBASSEMBLY
++    if (!read) continue;
+     const Address pc = frame->unauthenticated_pc();
+     if (pc != last_pc) {
+       HandleScope scope(isolate_);
+-      const FrameSummaries summaries =
+-          JavaScriptFrame::cast(frame)->Summarize();
+-      last_functions = 0;
+-      for (const FrameSummary& summary : summaries.frames) {
+-        if (summary.IsJavaScript() &&
+-            IsOfScript(summary.AsJavaScript().function()->shared())) {
+-          ++last_functions;
++      const FrameSummaries summaries = CommonFrame::cast(frame)->Summarize();
++      last_pc = pc;
++      last.clear();
++      for (int i = summaries.size() - 1; i >= 0; --i) {
++        const FrameSummary& summary = summaries.frames[i];
++#if V8_ENABLE_WEBASSEMBLY
++        if (summary.IsWasm()) {
++          const auto& wasm = summary.AsWasm();
++          last.push_back({kWasm, static_cast<uint32_t>(wasm.script()->id()),
++                          wasm.function_index(),
++                          static_cast<uint32_t>(wasm.code_offset()), 0});
++          continue;
+         }
++        if (summary.IsWasmInlined()) {
++          const auto& wasm = summary.AsWasmInlined();
++          last.push_back({kWasm, static_cast<uint32_t>(wasm.script()->id()),
++                          wasm.function_index(),
++                          static_cast<uint32_t>(wasm.code_offset()), 0});
++          continue;
++        }
++#endif  // V8_ENABLE_WEBASSEMBLY
++        if (!summary.IsJavaScript()) continue;
++        const auto& plain = summary.AsJavaScript();
++        Tagged<SharedFunctionInfo> shared = plain.function()->shared();
++        if (!IsOfScript(shared)) continue;
++        last.push_back(
++            PlaceIn(shared, *plain.abstract_code(), summary.code_offset()));
+       }
+-      last_pc = pc;
+     }
+-    count += last_functions;
++    for (const v8::NativeCallPlace& place : last) add(place);
+   }
+-  return count;
++  return stack;
+ }
+ 
+ }  // namespace v8::internal
+diff --git a/src/execution/reb-call-places.h b/src/execution/reb-call-places.h
+index 5221e6f2..b12088bc 100644
+--- a/src/execution/reb-call-places.h
++++ b/src/execution/reb-call-places.h
+@@ -19,8 +19,10 @@
+ 
+ namespace v8::internal {
+ 
++class AbstractCode;
+ class Isolate;
+ class Script;
++class SharedFunctionInfo;
+ 
+ // Where in the page's code the thread stands when it leaves it: the innermost
+ // function of the page and the instruction in it. The answer is the same
+@@ -51,9 +53,27 @@ class V8_EXPORT_PRIVATE RebCallPlaces final {
+     return places_[number - 1];
+   }
+ 
+-  // How many functions of the page are on the stack, inlined ones included.
++  // The functions of the page that are on the stack, inlined ones included.
+   // V8's own builtins do not count, because a compiler may inline them away.
+-  uint64_t CountFunctions() const;
++  struct Stack {
++    uint64_t functions = 0;  // of JavaScript
++    uint64_t wasm_functions = 0;
++    // A digest of where each of them stands, without the names of the scripts,
++    // which are others in another process.
++    uint64_t places = 0;
++    // Of the innermost one: its place, and where its frame ends. What it called
++    // stands below.
++    v8::NativeCallPlace place;
++    Address end = kNullAddress;
++  };
++  Stack ReadStack() const;
++
++  // Whether |shared| is a function of a script. V8's builtins are not: a
++  // compiler may inline Array.prototype.map or leave it a call.
++  static bool IsOfScript(Tagged<SharedFunctionInfo> shared);
++  // An offset in |code| that every way to run it agrees on, 0 for the entry of
++  // the function.
++  static uint32_t PlainOffset(Tagged<AbstractCode> code, int offset);
+ 
+  private:
+   enum class SiteKind : uint8_t {
+diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
+index f3885aa8..7d43f167 100644
+--- a/src/execution/reb-host-inputs.cc
++++ b/src/execution/reb-host-inputs.cc
+@@ -20,6 +20,7 @@
+ #include "src/common/message-template.h"
+ #include "src/execution/isolate-inl.h"
+ #include "src/execution/messages.h"
++#include "src/execution/reb-page-variables.h"
+ #include "src/execution/reb-recorder.h"
+ #include "src/execution/reb-replay-hooks.h"
+ #include "src/flags/flags.h"
+@@ -160,14 +161,11 @@ void RebHostInputs::NoteErrorTemplate(Isolate* isolate, int message_template) {
+     return;
+   }
+   switch (static_cast<MessageTemplate>(message_template)) {
+-    case MessageTemplate::kArrayBufferAllocationFailed:
+-      inputs->RecordMemoryLimit(1, 0);
+-      break;
+     case MessageTemplate::kInvalidArrayLength:
+-      inputs->RecordMemoryLimit(2, 0);
++      inputs->RecordRead(5, 0, {2, 0});
+       break;
+     case MessageTemplate::kInvalidStringLength:
+-      inputs->RecordMemoryLimit(3, 0);
++      inputs->RecordRead(5, 0, {3, 0});
+       break;
+     default:
+       break;
+@@ -483,13 +481,19 @@ void RebHostInputs::NotePlace() {
+   Words words;
+   if (place > known) {
+     if (!new_script.is_null()) NoteScript(*new_script);
+-    words = {where.script_id | (static_cast<uint64_t>(where.kind) << 32),
+-             where.function | (static_cast<uint64_t>(where.offset) << 32),
+-             where.start};
++    AddPlace(where, &words);
+   }
+   Append(reb_input::kRecordPlace, place, words);
+ }
+ 
++// static
++void RebHostInputs::AddPlace(const v8::NativeCallPlace& place, Words* words) {
++  words->push_back(place.script_id | (static_cast<uint64_t>(place.kind) << 32));
++  words->push_back(place.function |
++                   (static_cast<uint64_t>(place.offset) << 32));
++  words->push_back(place.start);
++}
++
+ void RebHostInputs::NoteScript(Tagged<Script> script) {
+   // A Wasm module has a script and no text; its bytes cross as an input.
+   if (!light_ || script->type() == Script::Type::kWasm) return;
+@@ -2630,7 +2634,28 @@ void RebHostInputs::NoteMemoryLimit(Isolate* isolate, uint32_t which,
+     inputs->NoteLostCrossing();
+     return;
+   }
+-  inputs->RecordMemoryLimit(which, size);
++  inputs->RecordRead(5, 0, {which, size});
++}
++
++// static
++void RebHostInputs::NoteMemoryRefused(Isolate* isolate, uint32_t which,
++                                      uint64_t size, uint64_t number) {
++  RebHostInputs* inputs = isolate->reb_host_inputs();
++  if (inputs == nullptr) return;
++  if (inputs->busy()) {
++    inputs->NoteLostCrossing();
++    return;
++  }
++  inputs->RecordRead(5, 0, {which, size, number});
++}
++
++// static
++void RebHostInputs::NoteStackOverflow(Isolate* isolate) {
++  RebHostInputs* inputs = isolate->reb_host_inputs();
++  if (V8_LIKELY(inputs == nullptr) || !isolate->reb_recorder().recording()) {
++    return;
++  }
++  inputs->RecordStackOverflow(GetCurrentStackPosition());
+ }
+ 
+ // static
+@@ -2699,18 +2724,34 @@ base::TimezoneCache* RebWrapTimezoneCache(base::TimezoneCache* inner) {
+   return new RebTimezoneCache(inner);
+ }
+ 
+-void RebHostInputs::RecordMemoryLimit(uint32_t which, uint64_t size) {
+-  RecordRead(5, 0, {which, size});
+-}
+-
+-void RebHostInputs::RecordStackOverflow(uint64_t used, uint64_t limit) {
++void RebHostInputs::RecordStackOverflow(Address position) {
++  HandleScope scope(isolate_);
+   const bool was_busy = busy_;
+   busy_ = true;
++  const uint64_t size =
++      uint64_t{static_cast<uint32_t>(v8_flags.stack_size)} * KB;
++  // A replay gives the page its room back once it is asked for the place.
++  const Address limit = isolate_->stack_guard()->real_climit();
+   NotePlace();
+-  Words words = {used, limit};
+   // Frames of optimized code are smaller, so the same page reaches the limit
+-  // deeper in it: a replay in the interpreter goes by the number of calls.
+-  if (light_) words.push_back(places().CountFunctions());
++  // deeper in it, and a replay in the interpreter goes by the functions on the
++  // stack. Where one of V8's own functions had no room, the page may have
++  // called it from there before, with as many functions below, and it had. The
++  // variables of the caller and the room below it say which of these calls this
++  // was and how far V8's function came.
++  const RebCallPlaces::Stack stack = places().ReadStack();
++  const RebPageVariables variables = ReadRebPageVariables(isolate_, nullptr);
++  Words words = {size + (limit > position ? limit - position : 0),
++                 size,
++                 stack.functions,
++                 stack.wasm_functions,
++                 stack.places};
++  AddPlace(stack.place, &words);
++  const bool in_page = stack.end != kNullAddress;
++  words.push_back(in_page ? stack.end - limit : 0);
++  words.push_back(in_page ? stack.end - position : 0);
++  words.push_back(variables.digest);
++  words.insert(words.end(), variables.known.begin(), variables.known.end());
+   RecordRead(4, 0, words);
+   busy_ = was_busy;
+ }
+diff --git a/src/execution/reb-host-inputs.h b/src/execution/reb-host-inputs.h
+index 13097b99..719b5cfb 100644
+--- a/src/execution/reb-host-inputs.h
++++ b/src/execution/reb-host-inputs.h
+@@ -164,8 +164,17 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   // that is going.
+   static void NoteIsolateOpened(Isolate* isolate);
+   static void NoteIsolateClosed(Isolate* isolate);
+-  // A memory limit refused page code (read kind 5): |which| 1 to 5.
++  // V8's heap was full (read kind 5, limit 4).
+   static void NoteMemoryLimit(Isolate* isolate, uint32_t which, uint64_t size);
++  // The machine refused the page's request |number| for memory (read kind 5,
++  // limits 1 and 5). See RebMemoryRequest.
++  static void NoteMemoryRefused(Isolate* isolate, uint32_t which, uint64_t size,
++                                uint64_t number);
++  // Numbers the page's requests, those that are granted too: 1, 2, 3.
++  uint64_t NextMemoryRequest() { return ++memory_requests_; }
++  // The page was told that the stack ran out, or got another answer because
++  // little of it was left (read kind 4).
++  V8_EXPORT_PRIVATE static void NoteStackOverflow(Isolate* isolate);
+   // The operating system's answers about local time, for the isolate the
+   // thread is running (read kind 10). They return what the page's code is to
+   // see; with an input source that is the source's answer.
+@@ -280,8 +289,7 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   uint64_t ObserveRandomSeed(uint64_t machine);
+   bool TakeAtomicsWaitOutcome(int* outcome);
+   void RecordAtomicsWait(int outcome);
+-  void RecordMemoryLimit(uint32_t which, uint64_t size);
+-  void RecordStackOverflow(uint64_t used, uint64_t limit);
++  void RecordStackOverflow(Address position);
+   void RecordWaitAsync(int outcome, Handle<Object> promise);
+   void RecordConfiguration(bool changed);
+ 
+@@ -292,6 +300,8 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   // host_place record, when it is not where it stood last) and to an input
+   // source that asks. Right before a call of the embedder is recorded.
+   void NotePlace();
++  // Adds the three words that say which place it is.
++  static void AddPlace(const v8::NativeCallPlace& place, Words* words);
+   // The text of |script|, once in a light stream. Nothing in a full one, where
+   // the function that enters names it.
+   void NoteScript(Tagged<Script> script);
+@@ -535,6 +545,7 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   // The next settle is V8's own.
+   bool own_settle_ = false;
+   uint64_t items_ = 0;
++  uint64_t memory_requests_ = 0;
+   uint64_t input_numbers_ = 0;
+   uint64_t lost_crossings_ = 0;
+   uint64_t buffer_bytes_read_ = 0;
+diff --git a/src/execution/reb-memory-request.cc b/src/execution/reb-memory-request.cc
+new file mode 100644
+index 00000000..43d79db1
+--- /dev/null
++++ b/src/execution/reb-memory-request.cc
+@@ -0,0 +1,35 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "src/execution/reb-memory-request.h"
++
++#include "src/execution/isolate.h"
++#include "src/execution/reb-host-inputs.h"
++#include "src/execution/reb-replay-hooks.h"
++
++namespace v8::internal {
++
++RebMemoryRequest::RebMemoryRequest(Isolate* isolate, Which which, uint64_t size)
++    : isolate_(isolate), which_(which), size_(size) {
++  RebHostInputs* inputs = isolate->reb_host_inputs();
++  if (V8_LIKELY(inputs == nullptr)) return;
++  RebReplayHooks* hooks = RebReplayHooks::Get();
++  if (V8_UNLIKELY(hooks != nullptr) && hooks->Quiet()) return;
++  number_ = inputs->NextMemoryRequest();
++  if (V8_UNLIKELY(hooks != nullptr)) {
++    refused_ = hooks->RefusesMemory(which_, size_, number_);
++  }
++}
++
++void RebMemoryRequest::NoteRefused() {
++  if (number_ == 0) return;
++  if (RebReplayHooks* hooks = RebReplayHooks::Get();
++      V8_UNLIKELY(hooks != nullptr) && !refused_) {
++    hooks->NoteMemoryMissing(size_);
++  }
++  RebHostInputs::NoteMemoryRefused(isolate_, which_, size_, number_);
++}
++
++}  // namespace v8::internal
+diff --git a/src/execution/reb-memory-request.h b/src/execution/reb-memory-request.h
+new file mode 100644
+index 00000000..4a1de67e
+--- /dev/null
++++ b/src/execution/reb-memory-request.h
+@@ -0,0 +1,50 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef V8_EXECUTION_REB_MEMORY_REQUEST_H_
++#define V8_EXECUTION_REB_MEMORY_REQUEST_H_
++
++#include <cstdint>
++
++#include "src/base/macros.h"
++
++namespace v8::internal {
++
++class Isolate;
++
++// The page asks for memory that the machine can refuse: for a buffer or a Wasm
++// memory that is made or grows. Which of these requests was refused is an input
++// of the page, so while V8 records they are counted, and a refused one is
++// written with its number. V8's own limits, such as that of the length of a text,
++// are the same in every process and are none of these.
++//
++// Stands where the page's request is, not in the allocation: the embedder
++// allocates too, as often as it likes.
++class V8_NODISCARD RebMemoryRequest final {
++ public:
++  // The first word of the record (host_read kind 5).
++  enum Which : uint32_t { kBuffer = 1, kWasmMemory = 5 };
++
++  RebMemoryRequest(Isolate* isolate, Which which, uint64_t size);
++  RebMemoryRequest(const RebMemoryRequest&) = delete;
++  RebMemoryRequest& operator=(const RebMemoryRequest&) = delete;
++
++  // Whether a replay has to refuse it, because the recorded machine did. It is
++  // then not asked for.
++  bool refused() const { return refused_; }
++  // Writes that it was refused, here or by the machine.
++  void NoteRefused();
++
++ private:
++  Isolate* const isolate_;
++  const uint32_t which_;
++  const uint64_t size_;
++  uint64_t number_ = 0;  // from 1; 0 without a recording
++  bool refused_ = false;
++};
++
++}  // namespace v8::internal
++
++#endif  // V8_EXECUTION_REB_MEMORY_REQUEST_H_
+diff --git a/src/execution/reb-page-variables.cc b/src/execution/reb-page-variables.cc
+new file mode 100644
+index 00000000..f9d83df0
+--- /dev/null
++++ b/src/execution/reb-page-variables.cc
+@@ -0,0 +1,378 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "src/execution/reb-page-variables.h"
++
++#include <algorithm>
++#include <bit>
++#include <cmath>
++#include <limits>
++#include <optional>
++#include <utility>
++
++#include "src/base/hashing.h"
++#include "src/deoptimizer/translated-state.h"
++#include "src/execution/frames-inl.h"
++#include "src/execution/isolate-inl.h"
++#include "src/execution/reb-call-places.h"
++#include "src/objects/bigint.h"
++#include "src/objects/bytecode-array-inl.h"
++#include "src/objects/contexts-inl.h"
++#include "src/objects/descriptor-array-inl.h"
++#include "src/objects/dictionary-inl.h"
++#include "src/objects/field-index-inl.h"
++#include "src/objects/fixed-array-inl.h"
++#include "src/objects/js-array-buffer-inl.h"
++#include "src/objects/js-array-inl.h"
++#include "src/objects/js-function-inl.h"
++#include "src/objects/js-objects-inl.h"
++#include "src/objects/shared-function-info-inl.h"
++
++namespace v8::internal {
++
++namespace {
++
++// Of each array, object and context, so that a call has a bound.
++constexpr uint32_t kMostMembers = 32;
++constexpr int kMostContexts = 8;
++constexpr uint32_t kMostVariables = 1024;
++constexpr uint32_t kMostUnits = 4096;
++
++enum class What : uint64_t {
++  kUndefined = 1,
++  kNull,
++  kTrue,
++  kFalse,
++  kHole,
++  kNumber,
++  kText,
++  kSymbol,
++  kBigInt,
++  kFunction,
++  kArray,
++  kView,
++  kBuffer,
++  kObject,
++  kAccessor,
++  kOther,
++};
++
++uint64_t Mix(What what, uint64_t a = 0, uint64_t b = 0) {
++  return base::hash_combine(static_cast<uint64_t>(what), a, b);
++}
++
++// What the page can read of a value. The answer is the same for the same value
++// in another process and under another compiler.
++class Digester {
++ public:
++  explicit Digester(Isolate* isolate) : isolate_(isolate) {}
++
++  // Nothing when the frame does not hold the value.
++  std::optional<uint64_t> Variable(Tagged<Object> value) {
++    ReadOnlyRoots roots(isolate_);
++    if (value == roots.optimized_out() || value == roots.arguments_marker() ||
++        value == roots.stale_register()) {
++      return std::nullopt;
++    }
++    return Of(value, true);
++  }
++
++  uint64_t Contexts(DirectHandle<Context> context) {
++    uint64_t all = 0;
++    for (int depth = 0; depth < kMostContexts && !IsNativeContext(*context);
++         ++depth) {
++      const int length = context->length();
++      const int end =
++          std::min(length, Context::MIN_CONTEXT_SLOTS + int{kMostMembers});
++      all = base::hash_combine(all, length);
++      for (int at = Context::MIN_CONTEXT_SLOTS; at < end; ++at) {
++        all = base::hash_combine(
++            all, Of(*Context::Get(context, at, isolate_), false));
++      }
++      context = direct_handle(context->previous(), isolate_);
++    }
++    return all;
++  }
++
++ private:
++  static uint64_t Number(double value) {
++    // A compiler may drop the sign of a zero that nothing looks at.
++    if (value == 0) value = 0;
++    if (std::isnan(value)) value = std::numeric_limits<double>::quiet_NaN();
++    return Mix(What::kNumber, std::bit_cast<uint64_t>(value));
++  }
++
++  uint64_t Text(Tagged<String> text) {
++    const uint32_t length = text->length();
++    units_.resize(std::min(length, kMostUnits));
++    String::WriteToFlat(text, units_.data(), 0,
++                        static_cast<uint32_t>(units_.size()));
++    return Mix(What::kText, length,
++               base::hash_range(units_.begin(), units_.end()));
++  }
++
++  uint64_t Name(Tagged<Object> name) {
++    if (IsString(name)) return Text(Cast<String>(name));
++    if (!IsSymbol(name)) return Mix(What::kOther);
++    Tagged<Object> description = Cast<Symbol>(name)->description();
++    return Mix(What::kSymbol,
++               IsString(description) ? Text(Cast<String>(description)) : 0);
++  }
++
++  // |members|: with what is in an array or an object.
++  uint64_t Of(Tagged<Object> value, bool members) {
++    ReadOnlyRoots roots(isolate_);
++    if (IsNumber(value)) return Number(Object::NumberValue(value));
++    if (value == roots.undefined_value()) return Mix(What::kUndefined);
++    if (value == roots.null_value()) return Mix(What::kNull);
++    if (value == roots.true_value()) return Mix(What::kTrue);
++    if (value == roots.false_value()) return Mix(What::kFalse);
++    if (IsAnyHole(value)) return Mix(What::kHole);
++    if (IsName(value)) return Name(value);
++    if (IsBigInt(value)) {
++      Tagged<BigInt> number = Cast<BigInt>(value);
++      return Mix(What::kBigInt, number->length(),
++                 static_cast<uint64_t>(number->AsInt64()));
++    }
++    if (IsJSFunction(value)) {
++      Tagged<SharedFunctionInfo> shared = Cast<JSFunction>(value)->shared();
++      if (!RebCallPlaces::IsOfScript(shared)) return Mix(What::kOther);
++      return Mix(What::kFunction, shared->function_literal_id(kRelaxedLoad),
++                 std::max(shared->StartPosition(), 0));
++    }
++    if (IsJSArray(value)) return Array(Cast<JSArray>(value), members);
++    if (IsJSTypedArray(value)) {
++      Tagged<JSTypedArray> view = Cast<JSTypedArray>(value);
++      return Mix(What::kView, static_cast<uint64_t>(view->type()),
++                 view->GetLength());
++    }
++    if (IsJSArrayBuffer(value)) {
++      return Mix(What::kBuffer, Cast<JSArrayBuffer>(value)->GetByteLength());
++    }
++    if (IsHeapObject(value) &&
++        Cast<HeapObject>(value)->map()->instance_type() == JS_OBJECT_TYPE) {
++      return Properties(Cast<JSObject>(value), members);
++    }
++    return Mix(What::kOther);
++  }
++
++  uint64_t Array(Tagged<JSArray> array, bool members) {
++    const double length = Object::NumberValue(array->length());
++    uint64_t all = Mix(What::kArray, std::bit_cast<uint64_t>(length));
++    if (!members) return all;
++    Tagged<FixedArrayBase> elements = array->elements();
++    const uint32_t held = std::min(
++        {elements->length().value(), kMostMembers,
++         static_cast<uint32_t>(std::min(length, double{kMostMembers}))});
++    Tagged<FixedDoubleArray> numbers;
++    Tagged<FixedArray> values;
++    if (TryCast(elements, &numbers)) {
++      for (uint32_t at = 0; at < held; ++at) {
++        all = base::hash_combine(all, NumberAt(numbers, at));
++      }
++    } else if (TryCast(elements, &values)) {
++      for (uint32_t at = 0; at < held; ++at) {
++        all = base::hash_combine(all, Of(values->get(at), false));
++      }
++    }
++    return all;
++  }
++
++  static uint64_t NumberAt(Tagged<FixedDoubleArray> numbers, uint32_t at) {
++    if (numbers->is_the_hole(at)) return Mix(What::kHole);
++#ifdef V8_ENABLE_UNDEFINED_DOUBLE
++    if (numbers->is_undefined(at)) return Mix(What::kUndefined);
++#endif  // V8_ENABLE_UNDEFINED_DOUBLE
++    return Number(numbers->get_scalar(at));
++  }
++
++  // The sum of what the properties give: V8 keeps them in another order, or in a
++  // table, for reasons that are no part of the page. What the embedder keeps
++  // there under a private name is none of the page's either.
++  uint64_t Properties(Tagged<JSObject> object, bool members) {
++    Tagged<Map> map = object->map();
++    uint64_t count = 0;
++    uint64_t sum = 0;
++    auto add = [&](Tagged<Object> key, PropertyDetails details,
++                   Tagged<Object> value) {
++      if (IsSymbol(key) && Cast<Symbol>(key)->is_any_private() &&
++          !Cast<Symbol>(key)->is_any_private_name()) {
++        --count;
++      } else if (members) {
++        const bool accessor = details.kind() == PropertyKind::kAccessor;
++        sum += base::hash_combine(
++            Name(key), accessor ? Mix(What::kAccessor) : Of(value, false));
++      }
++    };
++    if (!map->is_dictionary_map()) {
++      count = map->NumberOfOwnDescriptors();
++      if (count > kMostMembers) return Mix(What::kObject, count);
++      Tagged<DescriptorArray> all = map->instance_descriptors();
++      for (InternalIndex at : map->IterateOwnDescriptors()) {
++        const PropertyDetails details = all->GetDetails(at);
++        add(all->GetKey(at), details,
++            details.location() == PropertyLocation::kField
++                ? Tagged<Object>(object->RawFastPropertyAt(
++                      FieldIndex::ForDetails(map, details)))
++                : all->GetStrongValue(at));
++      }
++    } else if constexpr (!V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
++      ReadOnlyRoots roots(isolate_);
++      Tagged<NameDictionary> all = object->property_dictionary();
++      count = all->NumberOfElements();
++      if (count > kMostMembers) return Mix(What::kObject, count);
++      for (InternalIndex at : all->IterateEntries()) {
++        Tagged<Object> key;
++        if (all->ToKey(roots, at, &key)) {
++          add(key, all->DetailsAt(at), all->ValueAt(at));
++        }
++      }
++    }
++    return Mix(What::kObject, count, sum);
++  }
++
++  Isolate* const isolate_;
++  std::vector<uint16_t> units_;
++};
++
++// Adds the variables of one function in their order.
++class Collector {
++ public:
++  Collector(Isolate* isolate, const std::vector<uint64_t>* only)
++      : isolate_(isolate), digester_(isolate), only_(only) {}
++
++  void Add(Tagged<Object> value) {
++    if (Wanted()) Put(digester_.Variable(value));
++    ++next_;
++  }
++  void AddContexts(Tagged<Object> value) {
++    if (Wanted() && IsContext(value)) {
++      Put(digester_.Contexts(direct_handle(Cast<Context>(value), isolate_)));
++    }
++    ++next_;
++  }
++  RebPageVariables Take() { return std::move(variables_); }
++
++ private:
++  bool Wanted() const {
++    if (next_ >= kMostVariables) return false;
++    return only_ == nullptr ||
++           (next_ / 64 < only_->size() &&
++            ((*only_)[next_ / 64] >> (next_ % 64) & 1) != 0);
++  }
++  void Put(std::optional<uint64_t> digest) {
++    if (!digest) return;
++    std::vector<uint64_t>& known = variables_.known;
++    if (known.size() <= next_ / 64) known.resize(next_ / 64 + 1);
++    known[next_ / 64] |= uint64_t{1} << (next_ % 64);
++    variables_.digest =
++        base::hash_combine(variables_.digest, uint64_t{next_}, *digest);
++  }
++
++  Isolate* const isolate_;
++  Digester digester_;
++  const std::vector<uint64_t>* const only_;
++  uint32_t next_ = 0;
++  RebPageVariables variables_;
++};
++
++// At the entry of a function its registers do not stand on the stack yet, and
++// its context is the one that it was made in.
++void ReadPlain(JavaScriptFrame* frame, Tagged<JSFunction> function,
++               bool at_entry, Collector* out) {
++  out->Add(frame->receiver());
++  out->AddContexts(at_entry ? function->context() : frame->context());
++  const int parameters =
++      function->shared()->internal_formal_parameter_count_without_receiver();
++  for (int at = 0; at < parameters; ++at) out->Add(frame->GetParameter(at));
++  if (at_entry || !frame->is_unoptimized()) return;
++  UnoptimizedJSFrame* plain = UnoptimizedJSFrame::cast(frame);
++  const int registers = plain->GetBytecodeArray()->register_count();
++  for (int at = 0; at < registers; ++at) {
++    out->Add(plain->ReadInterpreterRegister(at));
++  }
++}
++
++// What a deoptimization would put in the frame of the function that is |index|
++// functions of JavaScript into |frame|. An object that the compiler did not make
++// is not made for this.
++void ReadOptimized(Isolate* isolate, JavaScriptFrame* frame, int index,
++                   DirectHandle<JSFunction> function, bool at_entry,
++                   Collector* out) {
++  TranslatedState state(frame);
++  state.Prepare(frame->fp());
++  auto found = state.begin();
++  for (; found != state.end(); ++found) {
++    if (!TranslatedFrame::IsJavaScriptFrame(found->kind())) continue;
++    if (index-- == 0) break;
++  }
++  if (found == state.end() ||
++      found->kind() != TranslatedFrame::kUnoptimizedFunction) {
++    return;
++  }
++  auto next = found->begin();
++  auto take = [&] {
++    Tagged<Object> value = next->GetRawValue();
++    if (next->HoldsNumber()) value = *next->GetValue();
++    ++next;
++    return value;
++  };
++  take();  // the function itself
++  out->Add(take());
++  const int parameters =
++      found->bytecode_array()->parameter_count_without_receiver();
++  std::vector<Handle<Object>> values;
++  for (int at = 0; at < parameters; ++at) {
++    values.push_back(handle(take(), isolate));
++  }
++  Tagged<Object> context = take();
++  out->AddContexts(at_entry ? function->context() : context);
++  for (Handle<Object> value : values) out->Add(*value);
++  if (at_entry) return;
++  for (uint32_t at = 0; at < found->height(); ++at) out->Add(take());
++}
++
++}  // namespace
++
++RebPageVariables ReadRebPageVariables(Isolate* isolate,
++                                      const std::vector<uint64_t>* only) {
++  HandleScope scope(isolate);
++  Collector out(isolate, only);
++  for (JavaScriptStackFrameIterator it(isolate); !it.done(); it.Advance()) {
++    JavaScriptFrame* frame = it.frame();
++    const FrameSummaries summaries = frame->Summarize();
++    int functions = 0;  // of JavaScript, up to the one looked at
++    for (const FrameSummary& summary : summaries.frames) {
++      functions += summary.IsJavaScript();
++    }
++    for (int at = summaries.size() - 1; at >= 0; --at) {
++      const FrameSummary& summary = summaries.frames[at];
++      if (!summary.IsJavaScript()) continue;
++      --functions;
++      const auto& plain = summary.AsJavaScript();
++      Tagged<SharedFunctionInfo> shared = plain.function()->shared();
++      if (!RebCallPlaces::IsOfScript(shared)) continue;
++      const bool at_entry = RebCallPlaces::PlainOffset(*plain.abstract_code(),
++                                                       plain.code_offset()) == 0;
++      int deopt_index = SafepointEntry::kNoDeoptIndex;
++      if (frame->is_optimized_js()) {
++        static_cast<OptimizedJSFrame*>(frame)->GetDeoptimizationData(
++            frame->LookupCode(), &deopt_index);
++      }
++      if (deopt_index != SafepointEntry::kNoDeoptIndex) {
++        ReadOptimized(isolate, frame, functions, plain.function(), at_entry,
++                      &out);
++      } else {
++        // Without a deoptimization the code stands at its own entry.
++        ReadPlain(frame, *plain.function(),
++                  at_entry || frame->is_optimized_js(), &out);
++      }
++      return out.Take();
++    }
++  }
++  return out.Take();
++}
++
++}  // namespace v8::internal
+diff --git a/src/execution/reb-page-variables.h b/src/execution/reb-page-variables.h
+new file mode 100644
+index 00000000..396a9f8c
+--- /dev/null
++++ b/src/execution/reb-page-variables.h
+@@ -0,0 +1,41 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef V8_EXECUTION_REB_PAGE_VARIABLES_H_
++#define V8_EXECUTION_REB_PAGE_VARIABLES_H_
++
++#include <cstdint>
++#include <vector>
++
++#include "src/base/macros.h"
++
++namespace v8::internal {
++
++class Isolate;
++
++// The variables of the innermost function of the page. A page that runs out of
++// stack in Math.max(...list) called it from the same place with other lists
++// before, and nothing else tells those calls apart: the calls of V8's own
++// functions are in no recording.
++struct RebPageVariables {
++  // A digest of the known ones. The numbers, texts and lengths in them count,
++  // one level deep, and never an address, a map or which compiler made the
++  // code.
++  uint64_t digest = 0;
++  // Bit n % 64 of word n / 64 is set when the variable n is known: `this` is 0,
++  // the contexts of the function are 1, then come its parameters and its
++  // registers. Optimized code keeps only those that the function still reads.
++  // Never without a word.
++  std::vector<uint64_t> known = {0};
++};
++
++// Reads them without running any code of the page. With |only|, the digest is of
++// those that are set there. Needs a stack with an exit frame.
++V8_EXPORT_PRIVATE RebPageVariables
++ReadRebPageVariables(Isolate* isolate, const std::vector<uint64_t>* only);
++
++}  // namespace v8::internal
++
++#endif  // V8_EXECUTION_REB_PAGE_VARIABLES_H_
+diff --git a/src/execution/reb-replay-hooks.h b/src/execution/reb-replay-hooks.h
+index 4f161c41..8b6ef1c3 100644
+--- a/src/execution/reb-replay-hooks.h
++++ b/src/execution/reb-replay-hooks.h
+@@ -71,9 +71,19 @@ class RebReplayHooks {
+   // ended here, or ran out of stack: |result| is then what the check answers.
+   virtual bool OnStackCheck(Isolate* isolate, Tagged<Object>* result) = 0;
+ 
++  // The page asks for memory that the machine can refuse, for the |number|th time
++  // (RebMemoryRequest). True when the recorded machine refused it.
++  virtual bool RefusesMemory(uint32_t which, uint64_t size, uint64_t number) {
++    return false;
++  }
++  // The recorded machine granted |size| bytes, and this one has not as many.
++  virtual void NoteMemoryMissing(uint64_t size) {}
++
+   // The recorder has written what a call or an entry gives the page: the page
+   // runs on from here.
+   virtual void OnPageRuns() {}
++  // Code of V8's or of the embedder's is about to call a function of the page.
++  virtual void OnCallOfPage() {}
+ 
+   // The recorder looks for changes of the memory the embedder keeps, or another
+   // agent has. Only the embedder knows which memory that is, and the places the
+diff --git a/src/interpreter/reb-js-recording.cc b/src/interpreter/reb-js-recording.cc
+index 1a7c330b..6eda36bb 100644
+--- a/src/interpreter/reb-js-recording.cc
++++ b/src/interpreter/reb-js-recording.cc
+@@ -479,15 +479,10 @@ void RebJsRecording::Define(InterpretedFrame* frame, uint32_t number) {
+ 
+   Tagged<BytecodeArray> running = frame->GetBytecodeArray();
+   Tagged<SharedFunctionInfo> shared = frame->function()->shared();
+-  // A debugger's breakpoints replace bytecodes in a copy of the array. The
+-  // stream describes the code as generated, and both arrays get the number.
+-  Tagged<BytecodeArray> code = running;
+-  if (shared->HasDebugInfo(isolate_)) {
+-    Tagged<DebugInfo> info = shared->GetDebugInfo(isolate_);
+-    if (info->HasInstrumentedBytecodeArray()) {
+-      code = info->OriginalBytecodeArray(isolate_);
+-    }
+-  }
++  // A debugger puts its breakpoints in a copy of the array, and so does a replay
++  // that has to stop at a bytecode. The stream describes the code as generated,
++  // and both arrays get the number.
++  Tagged<BytecodeArray> code = shared->GetBytecodeArray(isolate_);
+   WriteFunctionNumber(running, number);
+   if (StartsWithTraceEnter(code))
+     WriteFunctionNumber(code, number);
+diff --git a/src/reb-replay/full-stack.cc b/src/reb-replay/full-stack.cc
+new file mode 100644
+index 00000000..772887a3
+--- /dev/null
++++ b/src/reb-replay/full-stack.cc
+@@ -0,0 +1,401 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "src/reb-replay/full-stack.h"
++
++#include <algorithm>
++#include <utility>
++
++#include "src/builtins/builtins-utils.h"
++#include "src/builtins/builtins.h"
++#include "src/codegen/handler-table.h"
++#include "src/execution/frames-inl.h"
++#include "src/execution/isolate-inl.h"
++#include "src/execution/reb-page-variables.h"
++#include "src/handles/global-handles-inl.h"
++#include "src/heap/factory.h"
++#include "src/interpreter/bytecode-array-iterator.h"
++#include "src/interpreter/bytecodes.h"
++#include "src/interpreter/reb-js-recording.h"
++#include "src/objects/bytecode-array-inl.h"
++#include "src/objects/js-function-inl.h"
++#include "src/objects/shared-function-info-inl.h"
++#include "src/reb-replay/engine.h"
++
++namespace v8::internal::reb_replay {
++
++namespace {
++
++using interpreter::Bytecode;
++using interpreter::Bytecodes;
++
++constexpr uint32_t kJavaScriptPlace = 1;
++// In a simulator the code of the page has a stack of its own beside that of V8's
++// functions. A limit is one number for the two, and is above both or below both.
++#if USE_SIMULATOR
++constexpr bool kIsSimulated = true;
++#else
++constexpr bool kIsSimulated = false;
++#endif  // USE_SIMULATOR
++uintptr_t NoRoomBelow(uintptr_t here) {
++  return kIsSimulated ? ~uintptr_t{0xffff} : here;
++}
++#if V8_TARGET_ARCH_ARM64
++constexpr int kStackSlots = 2;  // the stack grows by so many
++#else
++constexpr int kStackSlots = 1;
++#endif  // V8_TARGET_ARCH_ARM64
++
++// How many arguments the interpreter gives the call at the bytecode, with the
++// receiver. 0 for one that is no call.
++int GivenArguments(const interpreter::BytecodeArrayIterator& it) {
++  auto count = [&](int operand) {
++    return static_cast<int>(it.GetRegisterCountOperand(operand));
++  };
++  switch (it.current_bytecode()) {
++    case Bytecode::kCallAnyReceiver:
++    case Bytecode::kCallProperty:
++      return count(2);
++    case Bytecode::kCallWithSpread:
++      return count(2) - 1;  // without the list
++    case Bytecode::kCallUndefinedReceiver:
++    case Bytecode::kConstruct:
++      return count(2) + 1;
++    case Bytecode::kConstructWithSpread:
++      return count(2);
++    case Bytecode::kCallProperty0:
++    case Bytecode::kCallUndefinedReceiver0:
++      return 1;
++    case Bytecode::kCallProperty1:
++    case Bytecode::kCallUndefinedReceiver1:
++      return 2;
++    case Bytecode::kCallProperty2:
++    case Bytecode::kCallUndefinedReceiver2:
++      return 3;
++    default:
++      return 0;
++  }
++}
++
++int Slots(int count) { return RoundUp(count, kStackSlots); }
++
++struct Break {
++  int offset = 0;
++  int next = 0;       // where the function goes on after it
++  int arguments = 0;  // GivenArguments
++  std::optional<interpreter::Register> callee;
++  bool constructs = false;
++};
++
++// The bytecode that |plain|, an offset as a place has it, is in.
++std::optional<Break> BreakAt(Handle<BytecodeArray> code, uint32_t plain) {
++  const int start =
++      v8_flags.reb_recording ? interpreter::kRebTraceEnterSize : 0;
++  const int offset = static_cast<int>(plain) + start;
++  for (interpreter::BytecodeArrayIterator it(code); !it.done(); it.Advance()) {
++    if (offset < it.next_offset()) {
++      Break at;
++      at.offset = it.current_offset();
++      at.next = it.next_offset();
++      at.arguments = GivenArguments(it);
++      if (at.arguments > 0) at.callee = it.GetRegisterOperand(0);
++      at.constructs = it.current_bytecode() == Bytecode::kConstruct ||
++                      it.current_bytecode() == Bytecode::kConstructWithSpread;
++      return at;
++    }
++  }
++  return std::nullopt;
++}
++
++// How many slots there are between the frame of the function that calls and that
++// of what it calls. Nothing when it calls the page: that found no room for the
++// call itself then, and the first check will not either.
++std::optional<int> PushedSlots(InterpretedFrame* frame, const Break& at) {
++  if (!at.callee) return 0;
++  Tagged<Object> callee = frame->ReadInterpreterRegister(at.callee->index());
++  if (!IsJSFunction(callee)) return Slots(at.arguments);
++  Tagged<SharedFunctionInfo> shared = Cast<JSFunction>(callee)->shared();
++  if (RebCallPlaces::IsOfScript(shared)) return std::nullopt;
++  // The frame that constructs has the arguments.
++  if (at.constructs) return 0;
++  // V8 adds those that the function has and the call does not.
++  const int arguments = std::max<int>(
++      at.arguments, shared->internal_formal_parameter_count_with_receiver());
++  const bool in_cpp = shared->HasBuiltinId() &&
++                      Builtins::KindOf(shared->builtin_id()) == Builtins::CPP;
++  return Slots(arguments) +
++         (in_cpp ? Slots(BuiltinArguments::kNumExtraArgs) : 0);
++}
++
++// The innermost function of the page. V8's own functions may stand below it.
++InterpretedFrame* FrameOfPage(JavaScriptStackFrameIterator* it) {
++  while (!it->done() &&
++         !RebCallPlaces::IsOfScript(it->frame()->function()->shared())) {
++    it->Advance();
++  }
++  return !it->done() && it->frame()->is_interpreted()
++             ? InterpretedFrame::cast(it->frame())
++             : nullptr;
++}
++
++}  // namespace
++
++FullStack::FullStack(Isolate* isolate,
++                     std::function<bool(uint32_t, uint32_t)> same_script)
++    : isolate_(isolate),
++      same_script_(std::move(same_script)),
++      places_(isolate) {}
++
++FullStack::~FullStack() { Wait(nullptr, {}); }
++
++void FullStack::Wait(const StackEnd* end, const v8::NativeCallPlace& place) {
++  if (end == end_) return;
++  if (raised()) Restore();
++  for (const Armed& armed : armed_) {
++    GlobalHandles::Destroy(armed.own.location());
++    GlobalHandles::Destroy(armed.armed.location());
++  }
++  armed_.clear();
++  end_ = end;
++  place_ = place;
++  most_functions_ = kNotCounted;
++  if (end != nullptr) ArmFramesOfFunction();
++}
++
++bool FullStack::IsSameFunction(const v8::NativeCallPlace& here) const {
++  return here.kind == place_.kind && here.function == place_.function &&
++         here.start == place_.start &&
++         same_script_(place_.script_id, here.script_id);
++}
++
++FullStack::Armed* FullStack::ArmedOf(Tagged<BytecodeArray> code) {
++  for (Armed& armed : armed_) {
++    if (*armed.own == code || *armed.armed == code) return &armed;
++  }
++  HandleScope scope(isolate_);
++  Handle<BytecodeArray> own(code, isolate_);
++  const std::optional<Break> at = BreakAt(own, place_.offset);
++  if (!at) return nullptr;
++  DirectHandle<BytecodeArray> copy = isolate_->factory()->CopyBytecodeArray(own);
++  auto put = [&](int at) {
++    const Bytecode bytecode = Bytecodes::FromByte(copy->get(at));
++    if (Bytecodes::IsDebugBreak(bytecode)) return;
++    copy->set(at, Bytecodes::ToByte(Bytecodes::GetDebugBreak(bytecode)));
++  };
++  // Where the function goes on when V8's function came back, or threw something
++  // else, it has all of its room again.
++  HandlerTable handlers(*own);
++  const int handler = handlers.LookupHandlerIndexForRange(at->offset);
++  put(at->offset);
++  if (at->next < own->length()) put(at->next);
++  if (handler != HandlerTable::kNoHandlerFound) {
++    put(handlers.GetRangeHandler(handler));
++  }
++  GlobalHandles* handles = isolate_->global_handles();
++  armed_.push_back({handles->Create(*own), handles->Create(*copy)});
++  return &armed_.back();
++}
++
++bool FullStack::IsArmed(Tagged<BytecodeArray> code) const {
++  return std::any_of(armed_.begin(), armed_.end(), [&](const Armed& armed) {
++    return *armed.armed == code;
++  });
++}
++
++void FullStack::Arm(InterpretedFrame* frame) {
++  // A frame that goes away after this bytecode has its own code back already.
++  // Whoever takes it away has to find the bytecode there.
++  Tagged<BytecodeArray> own =
++      frame->function()->shared()->GetBytecodeArray(isolate_);
++  const int offset = frame->GetBytecodeOffset();  // below 0 at the entry
++  if (offset >= 0 &&
++      Bytecodes::Returns(Bytecodes::FromByte(own->get(offset)))) {
++    return;
++  }
++  if (Armed* armed = ArmedOf(frame->GetBytecodeArray()); armed != nullptr) {
++    frame->PatchBytecodeArray(*armed->armed);
++  }
++}
++
++void FullStack::ArmFramesOfFunction() {
++  if (place_.kind != kJavaScriptPlace || place_.offset == 0) return;
++  HandleScope scope(isolate_);
++  for (JavaScriptStackFrameIterator it(isolate_); !it.done(); it.Advance()) {
++    if (!it.frame()->is_interpreted()) continue;
++    Tagged<SharedFunctionInfo> shared = it.frame()->function()->shared();
++    if (!RebCallPlaces::IsOfScript(shared)) continue;
++    v8::NativeCallPlace here;
++    here.kind = kJavaScriptPlace;
++    here.script_id =
++        static_cast<uint32_t>(Cast<Script>(shared->script())->id());
++    here.function =
++        static_cast<uint32_t>(shared->function_literal_id(kRelaxedLoad));
++    here.start = static_cast<uint32_t>(std::max(shared->StartPosition(), 0));
++    if (IsSameFunction(here)) Arm(InterpretedFrame::cast(it.frame()));
++  }
++}
++
++// Counting the functions takes a walk over all of the stack, and a page that
++// runs out has a check at each of its thousands of calls. So they are only
++// counted where they can be as many: a function takes a frame, and a frame has a
++// smallest size.
++void FullStack::NoteCheck() {
++  const uintptr_t here = isolate_->c_entry_fp(isolate_->thread_local_top());
++  if (most_functions_ != kNotCounted) {
++    // One function was entered since, on what is left of the stack there was,
++    // or more where the stack grew by more than one can take.
++    most_functions_ += std::max<uint64_t>(
++        1, here < checked_at_ ? (checked_at_ - here) / kSmallestFrame : 0);
++  }
++  checked_at_ = here;
++}
++
++bool FullStack::IsSameCall() {
++  if (most_functions_ < end_->functions) return false;
++  const RebCallPlaces::Stack stack = places_.ReadStack();
++  const uint64_t all = stack.functions + stack.wasm_functions;
++  most_functions_ = all;
++  if (end_->told) {
++    return all == end_->functions && stack.places == end_->places &&
++           ReadRebPageVariables(isolate_, &end_->known).digest ==
++               end_->variables;
++  }
++  if (stack.functions != end_->functions) return false;
++  // It did not say how many there were of WebAssembly.
++  if (stack.wasm_functions > 0) ++unsure_;
++  return true;
++}
++
++void FullStack::Raise(InterpretedFrame* frame) {
++  Handle<BytecodeArray> code(
++      frame->function()->shared()->GetBytecodeArray(isolate_), isolate_);
++  const std::optional<Break> at = BreakAt(code, place_.offset);
++  if (!at) return;
++  uintptr_t limit = NoRoomBelow(frame->fp());
++  if (kIsSimulated || !end_->told) {
++    ++unsure_;
++  } else if (const std::optional<int> pushed = PushedSlots(frame, *at)) {
++    limit = frame->fp() - InterpreterFrameConstants::kFixedFrameSizeFromFp -
++            (Slots(code->register_count()) + *pushed) * kSystemPointerSize -
++            end_->room;
++  }
++  raised_in_ = frame->fp();
++  RaiseTo(limit);
++}
++
++void FullStack::RaiseTo(uintptr_t limit) {
++  v8::Isolate* isolate = reinterpret_cast<v8::Isolate*>(isolate_);
++  old_limit_ = StackLimitOf(isolate);
++  page_ran_ = false;
++  SetStackLimitTo(isolate, limit);
++}
++
++void FullStack::Restore() {
++  SetStackLimitTo(reinterpret_cast<v8::Isolate*>(isolate_), old_limit_);
++  old_limit_ = 0;
++  raised_in_ = kNullAddress;
++}
++
++bool FullStack::IsInCall() const {
++  if (raised_in_ == kNullAddress) return true;
++  JavaScriptStackFrameIterator it(isolate_);
++  while (!it.done() && it.frame()->fp() < raised_in_) it.Advance();
++  if (it.done() || it.frame()->fp() != raised_in_ ||
++      !it.frame()->is_interpreted()) {
++    return false;
++  }
++  InterpretedFrame* frame = InterpretedFrame::cast(it.frame());
++  return RebCallPlaces::PlainOffset(
++             Cast<AbstractCode>(frame->GetBytecodeArray()),
++             frame->GetBytecodeOffset()) == place_.offset;
++}
++
++std::optional<v8::NativeCallPlace> FullStack::Here() {
++  DirectHandle<Script> script;
++  const uint64_t number = places_.Current(&script);
++  if (number == 0) return std::nullopt;
++  return places_.at(number);
++}
++
++void FullStack::OnCall(bool now) {
++  if (end_ == nullptr || !now || raised() || place_.offset == 0 ||
++      place_.kind != kJavaScriptPlace) {
++    return;
++  }
++  HandleScope scope(isolate_);
++  const std::optional<v8::NativeCallPlace> here = Here();
++  if (!here || !IsSameFunction(*here) || here->offset != place_.offset) return;
++  most_functions_ = kNotCounted;
++  JavaScriptStackFrameIterator it(isolate_);
++  InterpretedFrame* frame = FrameOfPage(&it);
++  if (frame != nullptr && IsSameCall()) Raise(frame);
++}
++
++bool FullStack::OnCheck(bool now) {
++  if (end_ == nullptr) return false;
++  HandleScope scope(isolate_);
++  if (now) {
++    NoteCheck();
++  } else {
++    most_functions_ = kNotCounted;
++  }
++  const std::optional<v8::NativeCallPlace> found = Here();
++  if (!found) return false;
++  const v8::NativeCallPlace here = *found;
++  const bool same_function = IsSameFunction(here);
++  const bool there = same_function && here.offset == place_.offset;
++  if (raised()) {
++    if (IsInCall()) {
++      page_ran_ = page_ran_ || !there;
++      return false;
++    }
++    Restore();
++  }
++  if (!same_function) return false;
++  if (place_.kind == kJavaScriptPlace && place_.offset != 0) {
++    JavaScriptStackFrameIterator it(isolate_);
++    InterpretedFrame* frame = FrameOfPage(&it);
++    if (frame == nullptr) return false;
++    if (there && now && IsSameCall()) Raise(frame);
++    // The debugger, when it reads variables, puts its own code in all frames.
++    if (here.offset == 0) {
++      Arm(frame);
++    } else if (!IsArmed(frame->GetBytecodeArray())) {
++      ArmFramesOfFunction();
++    }
++    return false;
++  }
++  if (!now) return false;
++  if (there) return IsSameCall();
++#if V8_ENABLE_WEBASSEMBLY
++  // Code of WebAssembly has no place to stop at but its entry and its loops. The
++  // next check of V8's own finds no room then.
++  if (place_.kind != kJavaScriptPlace && here.offset < place_.offset) {
++    const RebCallPlaces::Stack stack = places_.ReadStack();
++    if (stack.functions + (end_->told ? stack.wasm_functions : 0) ==
++        end_->functions) {
++      ++unsure_;
++      RaiseTo(NoRoomBelow(isolate_->c_entry_fp(isolate_->thread_local_top())));
++    }
++  }
++#endif  // V8_ENABLE_WEBASSEMBLY
++  return false;
++}
++
++bool FullStack::OnFull(const v8::NativeCallPlace& place) {
++  compares_depth_ = end_ != nullptr && end_->told && raised();
++  if (!raised()) return true;
++  Restore();
++  return IsSameFunction(place) && place.offset == place_.offset;
++}
++
++void FullStack::OnDepth(int64_t recorded, int64_t replayed) {
++  // The part of the page that V8's function ran is the same when that came as
++  // deep, or when there is none.
++  if (compares_depth_ && page_ran_ && recorded != replayed) ++unsure_;
++  compares_depth_ = false;
++}
++
++}  // namespace v8::internal::reb_replay
+diff --git a/src/reb-replay/full-stack.h b/src/reb-replay/full-stack.h
+new file mode 100644
+index 00000000..a98fca8a
+--- /dev/null
++++ b/src/reb-replay/full-stack.h
+@@ -0,0 +1,119 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef V8_REB_REPLAY_FULL_STACK_H_
++#define V8_REB_REPLAY_FULL_STACK_H_
++
++// Makes the replay run out of stack where the recorded page did. How deep a page
++// comes is no property of the page: the frames of optimized code are smaller, and
++// the browser has frames of its own below them. So the replay has room for all
++// of it, and is stopped where the recording says.
++//
++// A function of the page that finds no room for its own frame is stopped at the
++// check at its entry. One of V8's own functions that finds none for what it does
++// (Math.max(...list), JSON.stringify of something deep) has no place in the
++// page's code. There the replay stops at the bytecode that calls it, sees whether
++// it is the same call, and leaves it as much room as it had in the recording. V8
++// then comes as far as it did, and what it called of the page before that ran.
++
++#include <cstdint>
++#include <functional>
++#include <map>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "include/v8-native-recording.h"
++#include "src/debug/debug.h"
++#include "src/execution/isolate.h"
++#include "src/execution/reb-call-places.h"
++#include "src/reb-replay/stream.h"
++
++namespace v8::internal {
++class InterpretedFrame;
++}  // namespace v8::internal
++
++namespace v8::internal::reb_replay {
++
++class FullStack final {
++ public:
++  // |same_script|: whether the script of the recording is the one of the replay.
++  FullStack(Isolate* isolate,
++            std::function<bool(uint32_t, uint32_t)> same_script);
++  ~FullStack();
++  FullStack(const FullStack&) = delete;
++  FullStack& operator=(const FullStack&) = delete;
++
++  // From here on the page may run out at |end|, or nowhere without one. Needs a
++  // stack that can be walked, as a stack check and a call of the embedder have.
++  void Wait(const StackEnd* end, const v8::NativeCallPlace& place);
++  // A stack check, or the bytecode in question. |now| is false while something
++  // else that the recording has must come first. True when the page has to run
++  // out of stack here.
++  bool OnCheck(bool now);
++  // One of V8's functions that called the embedder goes on, or it is about to
++  // call the page. It may find no room for that, and has no check then.
++  void OnCall(bool now);
++
++  // Whether V8 has only as much room as is left for one of its functions.
++  bool raised() const { return old_limit_ != 0; }
++  // V8 found no room at |place| and is about to write it. False when that is not
++  // the place that was waited for.
++  bool OnFull(const v8::NativeCallPlace& place);
++  // The replay wrote how deep V8 was in its own function, and the recording has
++  // |recorded|.
++  void OnDepth(int64_t recorded, int64_t replayed);
++
++  // How often it is not known that the page ran out at the same call, or that V8
++  // had come as far in it. Nothing in the words of the replay tells it.
++  uint64_t unsure() const { return unsure_; }
++
++ private:
++  static constexpr uint64_t kNotCounted = ~uint64_t{0};
++
++  void NoteCheck();
++  bool IsSameFunction(const v8::NativeCallPlace& here) const;
++  // Where the thread stands, if that is in code of the page.
++  std::optional<v8::NativeCallPlace> Here();
++  // Whether the page has the functions and the variables that it had.
++  bool IsSameCall();
++  // Puts a break before the bytecode of |end_| into |frame|, a frame of its
++  // function.
++  void Arm(InterpretedFrame* frame);
++  void ArmFramesOfFunction();
++  bool IsArmed(Tagged<BytecodeArray> code) const;
++  // Leaves V8 the room below |frame| that it had in the recording.
++  void Raise(InterpretedFrame* frame);
++  void RaiseTo(uintptr_t limit);
++  // Whether the call that the room was taken from still runs.
++  bool IsInCall() const;
++  void Restore();
++
++  struct Armed {
++    IndirectHandle<BytecodeArray> own;    // of the function
++    IndirectHandle<BytecodeArray> armed;  // the copy with the break
++  };
++  Armed* ArmedOf(Tagged<BytecodeArray> code);
++
++  Isolate* const isolate_;
++  const std::function<bool(uint32_t, uint32_t)> same_script_;
++  RebCallPlaces places_;  // reads the replay's own stack
++  const StackEnd* end_ = nullptr;
++  v8::NativeCallPlace place_;  // of |end_|
++  std::vector<Armed> armed_;   // for |place_|
++  // The most functions there can be on the stack at the last check, and where
++  // that was.
++  uint64_t most_functions_ = kNotCounted;
++  uintptr_t checked_at_ = 0;
++  uintptr_t old_limit_ = 0;  // while a raised limit is in force
++  Address raised_in_ = kNullAddress;  // the frame that calls V8's function
++  bool page_ran_ = false;             // and since then, code of the page
++  bool compares_depth_ = false;
++  uint64_t unsure_ = 0;
++};
++
++}  // namespace v8::internal::reb_replay
++
++#endif  // V8_REB_REPLAY_FULL_STACK_H_
+diff --git a/src/reb-replay/light.cc b/src/reb-replay/light.cc
+index f0f0647a..de87fb8e 100644
+--- a/src/reb-replay/light.cc
++++ b/src/reb-replay/light.cc
+@@ -22,7 +22,9 @@ using Kind = v8::NativeRecordKind;
+ constexpr uint64_t kLow32 = 0xffffffff;
+ constexpr uint32_t kJavaScriptPlace = 1;
+ constexpr uint32_t kWasmPlace = 2;
+-constexpr uint64_t kStackOverflow = 4;  // a kind of host_read
++// Two kinds of host_read.
++constexpr uint64_t kStackOverflow = 4;
++constexpr uint64_t kMemoryRefused = 5;
+ 
+ bool Is(uint64_t cell, reb::Tag tag) {
+   return reb::CellTag(cell) == static_cast<uint8_t>(tag);
+@@ -310,9 +312,14 @@ std::vector<LightFollower::Role> LightFollower::RolesOf(
+     case reb::kRecordRead:
+       switch (record.payload & 0xff) {
+         case kStackOverflow:
+-          // Two addresses of the machine, then how many functions there were,
+-          // which was compared when the replay was stopped.
++          // The functions that were on the stack and the place of the innermost.
++          // The rest is of the machine, or was compared when the replay was
++          // stopped. Browsers before V8 patch 0054 wrote none of it.
+           std::fill(roles.begin(), roles.end(), Role::kOwn);
++          if (StackEnd(record).told) {
++            std::fill(roles.begin() + 2, roles.begin() + 8, Role::kRaw);
++            roles[5] = Role::kFunction;
++          }
+           break;
+         case 6:
+         case 7:
+@@ -556,12 +563,17 @@ void LightFollower::TakeHostRecord(uint8_t kind, uint64_t payload) {
+   }
+   const bool overflow = IsStackOverflow(kind, payload);
+   const size_t left = expected.words.size() - taken_;
+-  if (!overflow && body_.size() != left &&
++  // Browsers before V8 patch 0054 did not say which request it was.
++  const bool refusal = kind == reb::kRecordRead && !goes_on &&
++                       (payload & 0xff) == kMemoryRefused;
++  const bool shorter = overflow || (refusal && left == 2);
++  const size_t compared = shorter ? std::min(left, body_.size()) : body_.size();
++  if (!shorter && body_.size() != left &&
+       !(body_.size() == Recorder::kMaxRecordWords && left > body_.size())) {
+     differ(0, expected_header, header_);
+     return;
+   }
+-  for (size_t at = 0; !overflow && at < body_.size(); ++at) {
++  for (size_t at = 0; at < compared; ++at) {
+     const uint64_t recorded = expected.words[taken_ + at];
+     if (Same(roles_[taken_ + at], recorded, body_[at])) continue;
+     const size_t word = taken_ + at;
+@@ -578,8 +590,13 @@ void LightFollower::TakeHostRecord(uint8_t kind, uint64_t payload) {
+         (descriptor || not_kept) && recorded >> 32 == body_[at] >> 32;
+     return;
+   }
++  depths_.reset();
++  if (overflow && StackEnd(expected).told && body_.size() > StackEnd::kDepth) {
++    depths_.emplace(static_cast<int64_t>(expected.words[StackEnd::kDepth]),
++                    static_cast<int64_t>(body_[StackEnd::kDepth]));
++  }
+   taken_ += body_.size();
+-  if (overflow || taken_ == expected.words.size()) {
++  if (shorter || taken_ == expected.words.size()) {
+     ++next_;
+     taken_ = 0;
+   }
+diff --git a/src/reb-replay/light.h b/src/reb-replay/light.h
+index ef402fee..21ce5087 100644
+--- a/src/reb-replay/light.h
++++ b/src/reb-replay/light.h
+@@ -31,6 +31,7 @@
+ #include <string_view>
+ #include <tuple>
+ #include <unordered_map>
++#include <utility>
+ #include <vector>
+ 
+ #include "include/v8-native-recording.h"
+@@ -74,6 +75,11 @@ class LightFollower final {
+   // The replay finished one more word. False from the first record that differs.
+   bool Take(uint64_t word);
+   const std::optional<Difference>& difference() const { return difference_; }
++  // When the last record both have says that V8 found no room in one of its own
++  // functions: how deep it was, in the recording and in the replay.
++  const std::optional<std::pair<int64_t, int64_t>>& depths() const {
++    return depths_;
++  }
+ 
+   // The record of the recording that the replay has to write next, and the word
+   // it stands at. Past the last record both are the end.
+@@ -175,6 +181,7 @@ class LightFollower final {
+   size_t taken_ = 0;
+   std::vector<Role> roles_;
+   std::optional<Difference> difference_;
++  std::optional<std::pair<int64_t, int64_t>> depths_;
+   size_t places_compared_ = 0;
+   size_t unnamed_wasm_objects_ = 0;
+   size_t stacks_not_held_ = 0;
+diff --git a/src/reb-replay/main.cc b/src/reb-replay/main.cc
+index e2226986..3c887566 100644
+--- a/src/reb-replay/main.cc
++++ b/src/reb-replay/main.cc
+@@ -42,6 +42,7 @@
+ #include "src/reb-replay/global-shape.h"
+ #include "src/reb-replay/json.h"
+ #include "src/reb-replay/recording.h"
++#include "src/reb-replay/roomy-allocator.h"
+ #include "src/reb-replay/session.h"
+ 
+ namespace v8::internal::reb_replay {
+@@ -230,9 +231,8 @@ class Program final {
+       return v8::platform::PumpMessageLoop(g_platform, isolate);
+     });
+     if (!sites_.empty()) session_->set_values(sites_, &states_);
+-    std::unique_ptr<v8::ArrayBuffer::Allocator> allocator(
+-        v8::ArrayBuffer::Allocator::NewDefaultAllocator());
+-    Finish(session_->Run(allocator.get()));
++    RoomyAllocator allocator;
++    Finish(session_->Run(&allocator));
+   }
+ 
+  private:
+@@ -279,6 +279,18 @@ class Program final {
+                         "one V8 made here, for " +
+                         std::to_string(light->stacks_not_held()));
+     }
++    if (const uint64_t times = session_->unsure_overflows(); times > 0) {
++      lacking.push_back(
++          "which call of the page ran out of stack, or how far V8 came in one "
++          "of its own functions then: it is the first the recording allows, " +
++          std::to_string(times) + " times");
++    }
++    if (const uint64_t times = session_->unsure_refusals(); times > 0) {
++      lacking.push_back(
++          "which request of the page the machine had no memory for: a browser "
++          "before V8 patch 0054 does not say it, and it is the first the "
++          "recording allows, " + std::to_string(times) + " times");
++    }
+     std::string unknown_stacks;
+     if (replayer != nullptr && replayer->unknown_stacks_read() > 0) {
+       unknown_stacks =
+diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
+index 36bb0a33..b284cdfd 100644
+--- a/src/reb-replay/replayer.cc
++++ b/src/reb-replay/replayer.cc
+@@ -1150,7 +1150,9 @@ bool Replayer::IsShared(size_t buffer_record) const {
+ // the next crossing, so page code that runs until then may have read it: it is
+ // changed as soon as the page runs on.
+ void Replayer::OnPageRuns() {
+-  if (!shared_changes_ || quiet_) return;
++  if (quiet_) return;
++  host_->OnPageRuns();
++  if (!shared_changes_) return;
+   v8::HandleScope scope(isolate_);
+   for (size_t at = RecordAt(NextWord()); at < records().size(); ++at) {
+     const HostRecord& record = records()[at];
+diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
+index 1929f4aa..c3ee360f 100644
+--- a/src/reb-replay/replayer.h
++++ b/src/reb-replay/replayer.h
+@@ -86,9 +86,12 @@ class ReplayHost {
+     return recorded == replayed;
+   }
+ 
+-  // The replay calls the embedder, or ran out of stack, at |place|. Told only
+-  // for a light recording.
++  // The replay calls the embedder, or ran out of stack, at |place|. Told while
++  // ChecksCallPlaces.
++  virtual bool ChecksCallPlaces() { return false; }
+   virtual void ObserveCallPlace(const v8::NativeCallPlace& place) {}
++  // The page runs on after a call of the embedder, or is entered, by V8 too.
++  virtual void OnPageRuns() {}
+ 
+   // The replay went on with the asynchronous call of WebAssembly that |record|
+   // says ended.
+@@ -127,6 +130,11 @@ class ReplayHost {
+   // compilation. False when none is waiting.
+   virtual bool RunTask() { return false; }
+ 
++  // The |number|th time that the page asks for memory. True when it was refused.
++  virtual bool RefusesMemory(uint32_t which, uint64_t number) { return false; }
++  // It was not, and there are no |size| bytes here.
++  virtual void NoteMemoryMissing(uint64_t size) {}
++
+   // V8 handles interrupts: whether the recorded run was ended here.
+   virtual bool OnStackCheck(Isolate* isolate, Tagged<Object>* result) {
+     return false;
+@@ -203,7 +211,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+   bool ReadTimeZone(int which, double time_ms, bool is_utc,
+                     double* milliseconds) override;
+   bool ReadTemporalClock(int64_t* nanoseconds) override;
+-  bool ChecksCallPlaces() override { return stream_.light(); }
++  bool ChecksCallPlaces() override { return host_->ChecksCallPlaces(); }
+   void ObserveCallPlace(const v8::NativeCallPlace& place) override {
+     host_->ObserveCallPlace(place);
+   }
+@@ -214,6 +222,9 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+   bool RefusesReceiver(
+       const v8::FunctionCallbackInfo<v8::Value>& info) override;
+   void OnPageRuns() override;
++  void OnCallOfPage() override {
++    if (!quiet_) host_->OnPageRuns();
++  }
+   bool ChangesHere(std::vector<MemoryChange>* changes) override;
+   MemoryHolder HolderHere(uint64_t number, MemoryHolder holder) override;
+   bool HoldsFirstLine(uint64_t number) override;
+@@ -254,6 +265,12 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+   };
+   const std::map<std::string, Guess>& guesses() const { return guesses_; }
+   bool OnStackCheck(Isolate* isolate, Tagged<Object>* result) override;
++  bool RefusesMemory(uint32_t which, uint64_t size, uint64_t number) override {
++    return !quiet_ && host_->RefusesMemory(which, number);
++  }
++  void NoteMemoryMissing(uint64_t size) override {
++    host_->NoteMemoryMissing(size);
++  }
+ 
+   // Functions of the embedder that stood for the same recorded function, by the
+   // numbers they were made with. The linker of the recorded browser may have
+diff --git a/src/reb-replay/roomy-allocator.cc b/src/reb-replay/roomy-allocator.cc
+new file mode 100644
+index 00000000..fac4a92a
+--- /dev/null
++++ b/src/reb-replay/roomy-allocator.cc
+@@ -0,0 +1,39 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "src/reb-replay/roomy-allocator.h"
++
++#include "src/base/macros.h"
++#include "src/utils/allocation.h"
++
++namespace v8::internal::reb_replay {
++
++void* RoomyAllocator::Allocate(size_t length) {
++  void* data = inner_->Allocate(length);
++  if (data != nullptr || length == 0) return data;
++  PageAllocator* pages = GetPageAllocator();
++  const size_t page = pages->AllocatePageSize();
++  data = AllocatePages(pages, RoundUp(length, page), page,
++                       PageAllocator::kReadWrite);
++  if (data != nullptr) {
++    base::MutexGuard guard(&mutex_);
++    apart_.insert(data);
++  }
++  return data;
++}
++
++void RoomyAllocator::Free(void* data, size_t length) {
++  {
++    base::MutexGuard guard(&mutex_);
++    if (apart_.erase(data) == 0) {
++      inner_->Free(data, length);
++      return;
++    }
++  }
++  PageAllocator* pages = GetPageAllocator();
++  FreePages(pages, data, RoundUp(length, pages->AllocatePageSize()));
++}
++
++}  // namespace v8::internal::reb_replay
+diff --git a/src/reb-replay/roomy-allocator.h b/src/reb-replay/roomy-allocator.h
+new file mode 100644
+index 00000000..a1e3adc1
+--- /dev/null
++++ b/src/reb-replay/roomy-allocator.h
+@@ -0,0 +1,43 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef V8_REB_REPLAY_ROOMY_ALLOCATOR_H_
++#define V8_REB_REPLAY_ROOMY_ALLOCATOR_H_
++
++#include <memory>
++#include <set>
++
++#include "include/v8-array-buffer.h"
++#include "src/base/platform/mutex.h"
++
++namespace v8::internal::reb_replay {
++
++// The memory of a page's buffers. The recording says which of its requests the
++// recorded machine refused, so all others have to be granted. V8's own allocator
++// has 8 GB for them in the sandbox, and a page in the browser gets more. What
++// that has no room for stands on pages of its own, which take no memory before
++// the page writes to them.
++class RoomyAllocator final : public v8::ArrayBuffer::Allocator {
++ public:
++  RoomyAllocator() : inner_(NewDefaultAllocator()) {}
++
++  void* Allocate(size_t length) override;
++  void* AllocateUninitialized(size_t length) override {
++    return Allocate(length);
++  }
++  void Free(void* data, size_t length) override;
++  PageAllocator* GetPageAllocator() override {
++    return inner_->GetPageAllocator();
++  }
++
++ private:
++  const std::unique_ptr<v8::ArrayBuffer::Allocator> inner_;
++  base::Mutex mutex_;  // a buffer goes away on a thread of the heap's
++  std::set<void*> apart_;  // those on pages of their own
++};
++
++}  // namespace v8::internal::reb_replay
++
++#endif  // V8_REB_REPLAY_ROOMY_ALLOCATOR_H_
+diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
+index 5a303694..a3d16d15 100644
+--- a/src/reb-replay/session.cc
++++ b/src/reb-replay/session.cc
+@@ -41,6 +41,9 @@ constexpr size_t kWindowWords = 4096;
+ // A context without a debug ID has a name from here on.
+ constexpr uint64_t kNamelessRealm = uint64_t{1} << 40;
+ constexpr uint32_t kWasmStackOverflow = 2;
++// Two kinds of host_read.
++constexpr uint64_t kStackRead = 4;
++constexpr uint64_t kMemoryRead = 5;
+ 
+ int BitsIn(uint64_t word) { return 63 - std::countl_zero(word); }
+ bool IsBranch(uint64_t word) { return (word & Recorder::kRecordBit) == 0; }
+@@ -170,6 +173,7 @@ Session::Session(const std::vector<uint64_t>& recorded,
+       own_clock_(OwnClock(expected_.words)),
+       stopped_(std::move(stopped)) {
+   FindWalls();
++  FindRefusals();
+   if (stream_.light()) {
+     // The words of the replay are not the recording's, so there is no word to
+     // stop V8 at.
+@@ -461,11 +465,18 @@ void Session::FindCuts() {
+     }
+   }
+   auto end_of = [&](size_t at) { return records[at].at + 1 + records[at].count; };
++  size_t from = 0;
+   for (size_t at = 0; at < records.size(); ++at) {
+     const uint64_t payload = words[records[at].at] & Recorder::kMaxPayload;
+     Cut cut;
+     cut.end = end_of(at);
+-    if (records[at].kind == reb::kRecordRead && (payload & 0xff) == 4) {
++    if (records[at].kind == reb::kRecordRead && (payload & 0xff) == kStackRead) {
++      HostRecord record;
++      record.words.assign(words.begin() + records[at].at + 1,
++                          words.begin() + end_of(at));
++      const StackEnd stack(record);
++      cut.told = stack.told;
++      cut.depth = records[at].at + 1 + StackEnd::kDepth;
+       cut.overflow = true;
+       cut.at = records[at].at;
+       if (at > 0 && end_of(at - 1) == cut.at &&
+@@ -475,6 +486,9 @@ void Session::FindCuts() {
+         cut.wasm = true;
+       }
+       cuts_.push_back(cut);
++      if (cut.told) overflows_.push_back({from, cut.at, stack, stack.place});
++    } else if (records[at].kind == reb::kRecordCall) {
++      from = end_of(at);
+     } else if (records[at].kind == reb::kRecordExit && (payload & 2) != 0) {
+       size_t first = at;
+       while (first > 0 && end_of(first - 1) == records[first].at &&
+@@ -495,6 +509,55 @@ void Session::FindCuts() {
+   }
+ }
+ 
++void Session::FindRefusals() {
++  for (const HostRecord& record : stream_.records) {
++    if (record.kind == reb::kRecordRead &&
++        (record.payload & 0xff) == kMemoryRead && record.words.size() > 2) {
++      refusals_.insert(record.words[2]);
++    }
++  }
++}
++
++// Every other request is granted, by an allocator that has room for all the page
++// can have had.
++bool Session::RefusesMemory(uint32_t which, uint64_t number) {
++  if (refusals_.count(number) != 0) return true;
++  if (ending_) return false;
++  // A browser before V8 patch 0054 did not say which request it was. In a
++  // complete recording it is the one at the same step.
++  Compare();
++  if (light_ != nullptr) {
++    if (light_->next() >= stream_.records.size()) return false;
++    const HostRecord& next = stream_.records[light_->next()];
++    if (next.kind != reb::kRecordRead ||
++        (next.payload & 0xff) != kMemoryRead || next.words.size() != 2 ||
++        next.words[0] != which) {
++      return false;
++    }
++    ++unsure_refusals_;
++    return true;
++  }
++  size_t at =
++      Place(static_cast<size_t>(v8::GetNativeRecordingPosition(isolate_).word));
++  if (!StandsAt(at) && !StandsAt(++at)) return false;
++  const std::vector<uint64_t>& words = expected_.words;
++  return at + 2 < words.size() &&
++         words[at] ==
++             Recorder::Header(static_cast<Kind>(reb::kRecordRead), kMemoryRead,
++                              2) &&
++         words[at + 1] == which;
++}
++
++void Session::NoteMemoryMissing(uint64_t size) {
++  if (ending_) return;
++  Compare();
++  End(At(Verdict::kRefused,
++         "the page got " + std::to_string(size) +
++             " bytes of memory in the recording, and this machine has not as "
++             "many for it",
++         compared()));
++}
++
+ const Session::Cut* Session::CutAt(size_t at) const {
+   for (const Cut& cut : cuts_) {
+     if (cut.at == at) return &cut;
+@@ -619,6 +682,34 @@ std::string Session::OtherTypes(size_t at, uint64_t replayed) const {
+   return OtherTypesText(recorded, replayed);
+ }
+ 
++bool Session::TakeShorter(uint64_t replayed) {
++  constexpr uint64_t kCount = uint64_t{0xff} << Recorder::kRecordCountShift;
++  const uint64_t recorded = expected_.words[next_];
++  const uint64_t read = recorded & Recorder::kMaxPayload;
++  if (IsBranch(recorded) || IsEntry(recorded) ||
++      ((recorded >> Recorder::kRecordKindShift) & 0x3f) != reb::kRecordRead ||
++      (read != kStackRead && read != kMemoryRead) ||
++      (recorded & ~kCount) != (replayed & ~kCount) ||
++      (recorded & kCount) >= (replayed & kCount)) {
++    return false;
++  }
++  words_in_common_ = (recorded & kCount) >> Recorder::kRecordCountShift;
++  words_too_many_ =
++      ((replayed & kCount) >> Recorder::kRecordCountShift) - words_in_common_;
++  return true;
++}
++
++// A word of the recorder's own that differs.
++void Session::NoteOwnWord(size_t at, uint64_t replayed) {
++  if (stack_ == nullptr) return;
++  for (const Cut& cut : cuts_) {
++    if (cut.told && at == cut.depth) {
++      stack_->OnDepth(static_cast<int64_t>(expected_.words[at]),
++                      static_cast<int64_t>(replayed));
++    }
++  }
++}
++
+ void Session::Compare() {
+   if (light_ != nullptr) {
+     CompareLight();
+@@ -636,7 +727,14 @@ void Session::Compare() {
+         std::memory_order_relaxed);
+     size_t at = next_;
+     int taken = taken_;
+-    if (taken_ == 0 && Agrees(next_, word)) {
++    if (words_in_common_ == 0 && words_too_many_ > 0) {
++      --words_too_many_;
++    } else if (taken_ == 0 && Agrees(next_, word)) {
++      if (expected_.words[next_] != word) NoteOwnWord(next_, word);
++      if (words_in_common_ > 0) --words_in_common_;
++      ++next_;
++    } else if (taken_ == 0 && next_ < expected_.words.size() &&
++               TakeShorter(word)) {
+       ++next_;
+     } else if (Consume(word, &at, &taken)) {
+       next_ = at;
+@@ -738,7 +836,7 @@ v8::NativeRecordingWords Session::MoreWords(uint64_t word) {
+       stack_limit_ = 0;
+     }
+     if (const Cut* cut = CutAt(at); cut != nullptr && isolate_ != nullptr) {
+-      if (cut->overflow) {
++      if (cut->overflow && !cut->told) {
+         stack_limit_ = StackLimitOf(isolate_);
+         SetStackLimitTo(isolate_, ~uintptr_t{0xffff});
+       } else {
+@@ -763,33 +861,54 @@ v8::NativeRecordingWords Session::MoreWords(uint64_t word) {
+   return {begin, begin + (end - at)};
+ }
+ 
+-// The recorded run was ended at a stack check. The replay's checks all come here
+-// from the word before on, and the one at the same decision is that check.
+-bool Session::OnStackCheck(Isolate* isolate, Tagged<Object>* result) {
+-  if (light_ != nullptr) return OnLightStackCheck(isolate, result);
++bool Session::StandsAt(size_t at) const {
+   const v8::NativeRecordingPosition position =
+       v8::GetNativeRecordingPosition(isolate_);
+-  if (!ending_) Compare();
+-  const size_t at = Place(static_cast<size_t>(position.word));
++  const size_t here = Place(static_cast<size_t>(position.word));
++  if (here == at) return position.bits == 0;
++  return here + 1 == at && here < expected_.words.size() &&
++         IsBranch(expected_.words[here]) &&
++         position.bits == static_cast<uint32_t>(BitsIn(expected_.words[here]));
++}
++
++// The recorded run was ended at a stack check. The replay's checks all come here
++// from the word before on, and the one at the same decision is that check. In a
++// light recording, and where the page ran out of stack, they come here from the
++// last call before it on, and the stack says which it is.
++bool Session::OnStackCheck(Isolate* isolate, Tagged<Object>* result) {
++  if (ending_) return false;
++  Compare();
++  const Overflow* overflow = OverflowFrom(Progress());
+   const Cut* cut = nullptr;
+-  if (position.bits == 0) cut = CutAt(at);
+-  if (cut == nullptr) {
+-    cut = CutAt(at + 1);
+-    if (cut == nullptr) return false;
+-    if (at >= expected_.words.size() || !IsBranch(expected_.words[at]) ||
+-        position.bits != static_cast<uint32_t>(BitsIn(expected_.words[at]))) {
++  if (light_ == nullptr) {
++    const size_t at = Place(
++        static_cast<size_t>(v8::GetNativeRecordingPosition(isolate_).word));
++    cut = CutAt(at);
++    if (cut == nullptr || !StandsAt(at)) cut = CutAt(at + 1);
++  }
++  if (overflow != nullptr || stack_ != nullptr) WaitFor(overflow);
++  if (overflow != nullptr) {
++    if (!stack_->OnCheck(ComesNext(*overflow))) {
++      overflow = nullptr;
++    }
++  }
++  if (overflow == nullptr) {
++    if (cut == nullptr || cut->told) return false;
++    if (!StandsAt(cut->at)) {
+       isolate->stack_guard()->RequestApiInterrupt();
+       return false;
+     }
+   }
+ #if V8_ENABLE_WEBASSEMBLY
+-  if (cut->wasm) {
++  if (cut != nullptr && cut->wasm) {
+     wasm::reb::RecordStop(isolate, cut->overflow ? wasm::reb::kStopStackOverflow
+                                                  : wasm::reb::kStopTermination);
+   }
+ #endif  // V8_ENABLE_WEBASSEMBLY
+-  *result = cut->overflow ? isolate->StackOverflow()
+-                          : isolate->TerminateExecution();
++  *result = overflow != nullptr || cut->overflow ? isolate->StackOverflow()
++                                            : isolate->TerminateExecution();
++  // The page may come to the next one before anything calls the embedder.
++  if (overflow != nullptr) WaitFor(OverflowFrom(overflow->at + 1));
+   return true;
+ }
+ 
+@@ -812,7 +931,7 @@ void Session::FindLightStops() {
+     if (record.kind == reb::kRecordCall) {
+       // The replayer is asked for the answer once the call is written.
+       from = at + 1;
+-    } else if (record.kind == reb::kRecordRead && (record.payload & 0xff) == 4) {
++    } else if (record.kind == reb::kRecordRead && (record.payload & 0xff) == kStackRead) {
+       if (record.words.size() < 3) {
+         walls_.emplace(record.at,
+                        "the page ran out of stack, and the recording does not "
+@@ -820,7 +939,7 @@ void Session::FindLightStops() {
+         walls_at_once_.insert(record.at);
+         continue;
+       }
+-      overflows_.push_back({at, from, record.words[2]});
++      overflows_.push_back({from, at, StackEnd(record), light_->PlaceOf(at)});
+     } else if (record.kind == reb::kRecordRead &&
+                (record.payload & 0xff) == 5 && !record.words.empty() &&
+                record.words[0] == 4) {
+@@ -836,14 +955,42 @@ void Session::FindLightStops() {
+   }
+ }
+ 
+-const Session::Overflow* Session::NextOverflow() const {
+-  const size_t next = light_->next();
+-  for (const Overflow& overflow : overflows_) {
+-    if (overflow.record >= next) {
+-      return next >= overflow.from ? &overflow : nullptr;
+-    }
++bool Session::ComesNext(const Overflow& overflow) const {
++  return light_ != nullptr ? light_->next() == overflow.at
++                           : StandsAt(overflow.at);
++}
++
++const Session::Overflow* Session::OverflowFrom(size_t progress) const {
++  auto overflow = std::partition_point(
++      overflows_.begin(), overflows_.end(),
++      [progress](const Overflow& overflow) { return overflow.at < progress; });
++  return overflow != overflows_.end() && progress >= overflow->from ? &*overflow : nullptr;
++}
++
++// Where the page may run out of stack each of its checks is looked at. Needs a
++// stack that can be walked.
++void Session::WaitFor(const Overflow* overflow) {
++  if (overflow == nullptr) {
++    if (stack_ != nullptr) stack_->Wait(nullptr, {});
++    return;
+   }
+-  return nullptr;
++  if (stack_ == nullptr) {
++    stack_ = std::make_unique<FullStack>(
++        reinterpret_cast<Isolate*>(isolate_),
++        [this](uint32_t recorded, uint32_t replayed) {
++          return SameScript(recorded, replayed);
++        });
++  }
++  stack_->Wait(&overflow->stack, overflow->place);
++  AskAtNextStackCheck(isolate_);
++}
++
++void Session::OnPageRuns() {
++  if (ending_ || overflows_.empty()) return;
++  Compare();
++  const Overflow* overflow = OverflowFrom(Progress());
++  WaitFor(overflow);
++  if (overflow != nullptr) stack_->OnCall(ComesNext(*overflow));
+ }
+ 
+ void Session::EndLight(const LightFollower::Difference& difference) {
+@@ -898,6 +1045,9 @@ void Session::CompareLight() {
+     }
+     ++compared_;
+     if (light_->next() == before) continue;
++    if (const auto depths = light_->depths(); depths && stack_ != nullptr) {
++      stack_->OnDepth(depths->first, depths->second);
++    }
+     if (states_ != nullptr) states_agreed_ = states_->steps();
+     // The replay wrote the same record, and cannot go on as the page did.
+     auto wall = walls_.find(light_->WordOf(before));
+@@ -908,9 +1058,6 @@ void Session::CompareLight() {
+     End(At(Verdict::kRefused, walls_[light_->next_word()],
+            light_->next_word()));
+   }
+-  if (isolate_ != nullptr && NextOverflow() != nullptr) {
+-    AskAtNextStackCheck(isolate_);
+-  }
+ }
+ 
+ bool Session::SameScript(uint32_t recorded, uint32_t replayed) {
+@@ -922,89 +1069,21 @@ void Session::PassWasmCall(size_t record) {
+   if (light_ != nullptr) light_->PassWasmCall(record);
+ }
+ 
+-void Session::ObserveCallPlace(const v8::NativeCallPlace& place) {
+-  if (ending_ || light_ == nullptr) return;
+-  Compare();
+-  if (stack_limit_ != 0) {
+-    // The page ran out of the stack that was taken from it.
+-    SetStackLimitTo(isolate_, stack_limit_);
+-    stack_limit_ = 0;
+-    const Overflow* overflow = NextOverflow();
+-    const v8::NativeCallPlace expected =
+-        overflow == nullptr ? v8::NativeCallPlace()
+-                            : light_->PlaceOf(overflow->record);
+-    if (overflow == nullptr || place.function != expected.function ||
+-        place.offset != expected.offset || place.start != expected.start) {
+-      End(At(Verdict::kRefused,
+-             "the page ran out of stack inside one of V8's own functions, and "
+-             "the replay could not stop it at the same one",
+-             light_->next_word()));
+-    }
+-  }
+-  if (auto difference = light_->CheckPlace(place)) EndLight(*difference);
+-}
+-
+-// Whether as many functions of the page are on the stack. Counting them takes a
+-// walk over all of it, and a page that runs out has a check of the stack at each
+-// of its thousands of calls, so they are only counted where they can be as many:
+-// a function takes a frame, and a frame has a smallest size.
+-bool Session::HasFunctions(uint64_t functions) {
+-  const uintptr_t here = TopFrameOf(isolate_);
+-  if (checked_at_ != 0) {
+-    // One function was entered since, on what is left of the stack there was,
+-    // or more where the stack grew by more than one can take.
+-    most_functions_ += std::max<uint64_t>(
+-        1, here < checked_at_ ? (checked_at_ - here) / kSmallestFrame : 0);
+-    checked_at_ = here;
+-    if (most_functions_ < functions) return false;
+-  }
+-  checked_at_ = here;
+-  most_functions_ = stack_->CountFunctions();
+-  return most_functions_ == functions;
++bool Session::ChecksCallPlaces() {
++  return light_ != nullptr || (stack_ != nullptr && stack_->raised());
+ }
+ 
+-// The recorded page ran out of stack in optimized code, whose frames are
+-// smaller, or in the interpreter of another process. The replay has room below
+-// and is stopped with as many functions on the stack.
+-bool Session::OnLightStackCheck(Isolate* isolate, Tagged<Object>* result) {
+-  if (ending_) return false;
++void Session::ObserveCallPlace(const v8::NativeCallPlace& place) {
++  if (ending_) return;
+   Compare();
+-  const Overflow* overflow = NextOverflow();
+-  if (overflow == nullptr) return false;
+-  isolate->stack_guard()->RequestApiInterrupt();
+-  if (waits_for_ != overflow->record) {
+-    waits_for_ = overflow->record;
+-    checked_at_ = 0;
+-  }
+-  // The page has an input to come before it runs out.
+-  if (light_->next() != overflow->record) {
+-    checked_at_ = 0;
+-    return false;
+-  }
+-  if (stack_ == nullptr) stack_ = std::make_unique<RebCallPlaces>(isolate);
+-  HandleScope scope(isolate);
+-  DirectHandle<Script> script;
+-  const bool deep_enough = HasFunctions(overflow->functions);
+-  const uint64_t number = stack_->Current(&script);
+-  if (number == 0 || !deep_enough) return false;
+-  const v8::NativeCallPlace here = stack_->at(number);
+-  const v8::NativeCallPlace& there = light_->PlaceOf(overflow->record);
+-  if (here.kind != there.kind || here.function != there.function ||
+-      here.start != there.start ||
+-      !light_->SameScript(there.script_id, here.script_id)) {
+-    return false;
+-  }
+-  if (here.offset != there.offset) {
+-    // The function that called into V8 and found no room there. The next check
+-    // of V8's own finds none either.
+-    if (stack_limit_ == 0 && here.offset < there.offset) {
+-      stack_limit_ = StackLimitOf(isolate_);
+-      SetStackLimitTo(isolate_, ~uintptr_t{0xffff});
+-    }
+-    return false;
++  if (stack_ != nullptr && !stack_->OnFull(place)) {
++    End(At(Verdict::kRefused,
++           "the page ran out of stack inside one of V8's own functions, and "
++           "the replay could not stop it at the same one",
++           compared()));
+   }
+-  *result = isolate->StackOverflow();
+-  return true;
++  if (light_ == nullptr) return;
++  if (auto difference = light_->CheckPlace(place)) EndLight(*difference);
+ }
+ 
+ // --- The end -------------------------------------------------------------------
+@@ -1272,7 +1351,9 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
+       v8::debug::Coverage::SelectMode(isolate_,
+                                       v8::debug::CoverageMode::kBlockCount);
+     }
+-    if (!sites_.empty()) {
++    if (sites_.empty()) {
++      no_breaks_.emplace(reinterpret_cast<Isolate*>(isolate_)->debug());
++    } else {
+       reader_ = std::make_unique<StateReader>(isolate_, sites_, states_);
+       reader_->set_goes_on([this] {
+         CheckFollows();
+@@ -1332,6 +1413,9 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
+       pauses_ = reader_->pauses();
+       reader_.reset();
+     }
++    unsure_overflows_ = unsure_overflows();
++    stack_.reset();
++    no_breaks_.reset();
+     for (Realm& realm : realms_) {
+       if (realm.builder != nullptr) realm.builder->Close();
+       realm.context.Reset();
+diff --git a/src/reb-replay/session.h b/src/reb-replay/session.h
+index de116d0c..48924a7b 100644
+--- a/src/reb-replay/session.h
++++ b/src/reb-replay/session.h
+@@ -31,6 +31,7 @@
+ #include "include/v8-native-recording.h"
+ #include "include/v8-template.h"
+ #include "src/reb-replay/global-shape.h"
++#include "src/reb-replay/full-stack.h"
+ #include "src/reb-replay/light.h"
+ #include "src/execution/reb-call-places.h"
+ #include "src/reb-replay/replayer.h"
+@@ -103,6 +104,14 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+   }
+   // The comparison with a light recording, or nullptr for a complete one.
+   const LightFollower* light() const { return light_.get(); }
++  // How often the page was refused memory, and the recording says that there was
++  // no more of it and not for which of its requests.
++  uint64_t unsure_refusals() const { return unsure_refusals_; }
++  // How often the page ran out of stack in one of V8's own functions and nothing
++  // says that it was the same call, or that V8 was as far in it.
++  uint64_t unsure_overflows() const {
++    return stack_ != nullptr ? stack_->unsure() : unsure_overflows_;
++  }
+   // The word of the recording that stands where V8 has its word |word|.
+   size_t Place(size_t word) const override;
+   const Replayer* replayer() const { return replayer_.get(); }
+@@ -152,8 +161,12 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+   v8::Local<v8::Context> NewRealm(uint64_t global,
+                                   v8::Local<v8::Object> proxy) override;
+   bool SameScript(uint32_t recorded, uint32_t replayed) override;
++  bool ChecksCallPlaces() override;
+   void ObserveCallPlace(const v8::NativeCallPlace& place) override;
++  void OnPageRuns() override;
+   bool OnStackCheck(Isolate* isolate, Tagged<Object>* result) override;
++  bool RefusesMemory(uint32_t which, uint64_t number) override;
++  void NoteMemoryMissing(uint64_t size) override;
+   void ScriptEnded(bool threw, v8::Local<v8::Value> value) override;
+ 
+   // --- v8::NativeRecordingSink ---
+@@ -168,6 +181,8 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+     size_t end = 0;     // the word after them
+     bool overflow = false;
+     bool wasm = false;  // the first of them is a wasm_stop
++    bool told = false;  // an overflow that is one of |overflows_|
++    size_t depth = 0;   // the word of that which FullStack::OnDepth is for
+   };
+   struct Window {
+     std::unique_ptr<std::atomic<uint64_t>[]> words;
+@@ -180,22 +195,30 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+     std::unique_ptr<GlobalBuilder> builder;  // without one for no global
+   };
+ 
+-  // A stack overflow of a light recording: the record, the record from which on
+-  // each stack check is looked at, and how many functions the page had then.
++  // Where the page ran out of stack. It may come to that place while the replay
++  // stands between |from| and |at|, which are records in a light recording and
++  // words in a complete one.
+   struct Overflow {
+-    size_t record = 0;
+     size_t from = 0;
+-    uint64_t functions = 0;
++    size_t at = 0;
++    StackEnd stack;
++    v8::NativeCallPlace place;
+   };
+ 
+   void FindWalls();
+   void FindLightStops();
+   void CompareLight();
+   [[noreturn]] void EndLight(const LightFollower::Difference& difference);
+-  // The overflow the replay may come to before the page's next call, if any.
+-  const Overflow* NextOverflow() const;
+-  bool HasFunctions(uint64_t functions);
+-  bool OnLightStackCheck(Isolate* isolate, Tagged<Object>* result);
++  // How far the replay is, in the unit of |overflows_|.
++  size_t Progress() const { return light_ != nullptr ? light_->next() : next_; }
++  // The end of the stack that the replay may come to before the page's next call,
++  // if any, when it is at |progress|.
++  const Overflow* OverflowFrom(size_t progress) const;
++  // Whether the recording has nothing else before it.
++  bool ComesNext(const Overflow& overflow) const;
++  void WaitFor(const Overflow* overflow);
++  // Whether V8 stands before the word |at| of a complete recording.
++  bool StandsAt(size_t at) const;
+   void FindRealms();
+   // Makes a window with the rebuilt global, and keeps it. |proxy| is the global
+   // object of a window whose place it takes.
+@@ -204,6 +227,11 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+   // Whether the page's own code runs at the word |at| of the recording.
+   bool PageCodeRunsAt(size_t at) const;
+   void FindCuts();
++  void FindRefusals();
++  // Takes the header |replayed| for the recorded one when both begin the same
++  // host_read and the recorded one is of a browser that wrote less of it.
++  bool TakeShorter(uint64_t replayed);
++  void NoteOwnWord(size_t at, uint64_t replayed);
+   uint64_t WordAt(size_t at) const;
+   bool Agrees(size_t at, uint64_t replayed) const;
+   // Compares the words finished so far; ends the replay where one differs.
+@@ -230,8 +258,9 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+   std::function<void(bool, const std::string&)> script_ended_;
+ 
+   std::unique_ptr<LightFollower> light_;
+-  std::vector<Overflow> overflows_;
+-  std::unique_ptr<RebCallPlaces> stack_;  // reads the replay's own
++  std::vector<Overflow> overflows_;  // in their order
++  std::unique_ptr<FullStack> stack_;
++  std::optional<DisableBreak> no_breaks_;  // of the debugger, which reads nothing
+   std::set<size_t> walls_at_once_;  // of a light recording: see FindLightStops
+   std::map<size_t, std::string> walls_;
+   std::vector<Cut> cuts_;
+@@ -258,11 +287,14 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+   ptrdiff_t shift_ = 0;  // compared_ - next_
+   size_t compared_window_ = 0;
+   uintptr_t stack_limit_ = 0;  // while a raised limit is in force
+-  // The most functions there can be on the stack at the last check, where it
+-  // was, and the overflow that is waited for.
+-  uint64_t most_functions_ = 0;
+-  uintptr_t checked_at_ = 0;
+-  size_t waits_for_ = 0;
++  uint64_t unsure_overflows_ = 0;   // FullStack::unsure, once that is gone
++  std::set<uint64_t> refusals_;  // the requests for memory, by their number
++  uint64_t unsure_refusals_ = 0;
++  // A browser before V8 patch 0054 wrote fewer words of a host_read of kind 4 or
++  // 5: how many of the replay's come before those it has more, and how many it
++  // has more.
++  size_t words_in_common_ = 0;
++  size_t words_too_many_ = 0;
+   bool ending_ = false;
+ };
+ 
+diff --git a/src/reb-replay/stream.cc b/src/reb-replay/stream.cc
+index 8b9b0bc2..8dbdd317 100644
+--- a/src/reb-replay/stream.cc
++++ b/src/reb-replay/stream.cc
+@@ -280,6 +280,29 @@ EntityRecord ParseEntity(const Stream& stream, const HostRecord& record) {
+   return entity;
+ }
+ 
++// The words of a host_read of kind 4 where its place is, and where the known
++// variables are. From V8 patch 0054 on there is one of those at the least.
++constexpr size_t kPlaceOfEnd = 5;
++constexpr size_t kKnownOfEnd = 11;
++
++StackEnd::StackEnd(const HostRecord& record) {
++  const std::vector<uint64_t>& words = record.words;
++  if (words.size() > 2) functions = words[2];
++  if (words.size() <= kKnownOfEnd) return;
++  told = true;
++  functions += words[3];
++  places = words[4];
++  place.script_id = static_cast<uint32_t>(words[kPlaceOfEnd]);
++  place.kind = static_cast<uint32_t>(words[kPlaceOfEnd] >> 32);
++  place.function = static_cast<uint32_t>(words[kPlaceOfEnd + 1]);
++  place.offset = static_cast<uint32_t>(words[kPlaceOfEnd + 1] >> 32);
++  place.start = static_cast<uint32_t>(words[kPlaceOfEnd + 2]);
++  room = static_cast<int64_t>(words[8]);
++  depth = static_cast<int64_t>(words[kDepth]);
++  variables = words[10];
++  known.assign(words.begin() + kKnownOfEnd, words.end());
++}
++
+ std::string HostRecordName(uint8_t kind) {
+   static const char* const kNames[] = {
+       "host_entity", "host_slots",    "host_call",   "host_return",
+@@ -343,6 +366,12 @@ std::vector<bool> OwnClock(const std::vector<uint64_t>& words) {
+             (words[record.at] & 0xff) == 4) {
+           mark(record.at + 1);
+           mark(record.at + 2);
++          // From the room that was left on. The variables are the same where
++          // the steps before are.
++          for (size_t at = record.at + 1 + StackEnd::kDepth - 1;
++               at <= record.at + record.count; ++at) {
++            mark(at);
++          }
+         }
+         break;
+     }
+diff --git a/src/reb-replay/stream.h b/src/reb-replay/stream.h
+index 7aa2b006..9f84e92d 100644
+--- a/src/reb-replay/stream.h
++++ b/src/reb-replay/stream.h
+@@ -123,6 +123,24 @@ struct EntityRecord {
+ };
+ EntityRecord ParseEntity(const Stream& stream, const HostRecord& record);
+ 
++// What a host_read of kind 4 says.
++struct StackEnd {
++  explicit StackEnd(const HostRecord& record);
++  static constexpr size_t kDepth = 9;  // the word |depth| is in
++
++  // False for a browser before V8 patch 0054, which says only how many functions
++  // of JavaScript there were, and in a complete recording not even that.
++  bool told = false;
++  uint64_t functions = 0;  // those of WebAssembly too, when told
++  // From here on nothing without |told|.
++  uint64_t places = 0;
++  v8::NativeCallPlace place;
++  int64_t room = 0;
++  int64_t depth = 0;
++  uint64_t variables = 0;
++  std::vector<uint64_t> known;
++};
++
+ // The name of a record of kinds 0x30 to 0x3d.
+ std::string HostRecordName(uint8_t kind);
+ 
+@@ -130,7 +148,7 @@ std::string HostRecordName(uint8_t kind);
+ std::string Describe(const Stream& stream, const HostRecord& record);
+ 
+ // The words that hold the recorder's own clock, the hash of the flags V8 ran
+-// with, and the two machine addresses of a stack overflow. They say when, where
++// with, and of a stack overflow what is of the machine. They say when, where
+ // and how the recording was made and nothing about the page, and are the only
+ // words that may differ.
+ std::vector<bool> OwnClock(const std::vector<uint64_t>& words);
+diff --git a/src/regexp/regexp.cc b/src/regexp/regexp.cc
+index feb4d60f..082b64a3 100644
+--- a/src/regexp/regexp.cc
++++ b/src/regexp/regexp.cc
+@@ -9,6 +9,7 @@
+ #include "src/common/synchronization-point-support.h"
+ #include "src/diagnostics/code-tracer.h"
+ #include "src/execution/interrupts-scope.h"
++#include "src/execution/reb-host-inputs.h"
+ #include "src/handles/global-handles-inl.h"
+ #include "src/heap/heap-inl.h"
+ #include "src/objects/js-regexp-inl.h"
+@@ -167,6 +168,11 @@ MaybeDirectHandle<Object> RegExp::ThrowRegExpException(
+                   regexp::ErrorIsStackOverflow(error))) {
+     FATAL("Aborting on stack overflow");
+   }
++  if (error == regexp::Error::kStackOverflow ||
++      error == regexp::Error::kAnalysisStackOverflow) {
++    // A SyntaxError that depends on how much of the stack was left.
++    RebHostInputs::NoteStackOverflow(isolate);
++  }
+   base::Vector<const char> error_data =
+       base::CStrVector(regexp::ErrorString(error));
+   DirectHandle<String> error_text =
+diff --git a/src/wasm/wasm-module.cc b/src/wasm/wasm-module.cc
+index 13c45139..8f2acdd5 100644
+--- a/src/wasm/wasm-module.cc
++++ b/src/wasm/wasm-module.cc
+@@ -9,6 +9,7 @@
+ #include "src/api/api-inl.h"
+ #include "src/compiler/wasm-compiler.h"
+ #include "src/execution/reb-host-call.h"
++#include "src/execution/reb-memory-request.h"
+ #include "src/objects/js-array-buffer-inl.h"
+ #include "src/objects/js-array-inl.h"
+ #include "src/objects/objects.h"
+@@ -557,11 +558,15 @@ DirectHandle<JSArray> GetCustomSections(
+ 
+     // Make a copy of the payload data in the section.
+     size_t size = section.payload.length();
+-    MaybeDirectHandle<JSArrayBuffer> result =
+-        isolate->factory()->NewJSArrayBufferAndBackingStore(
+-            size, InitializedFlag{false});
++    RebMemoryRequest request(isolate, RebMemoryRequest::kBuffer, size);
++    MaybeDirectHandle<JSArrayBuffer> result;
++    if (!request.refused()) {
++      result = isolate->factory()->NewJSArrayBufferAndBackingStore(
++          size, InitializedFlag{false});
++    }
+     DirectHandle<JSArrayBuffer> array_buffer;
+     if (!result.ToHandle(&array_buffer)) {
++      request.NoteRefused();
+       thrower->RangeError("out of memory allocating custom section data");
+       return DirectHandle<JSArray>();
+     }
+diff --git a/src/wasm/wasm-objects.cc b/src/wasm/wasm-objects.cc
+index cf533f1d..e94d15b7 100644
+--- a/src/wasm/wasm-objects.cc
++++ b/src/wasm/wasm-objects.cc
+@@ -23,6 +23,7 @@
+ #include "src/compiler/wasm-compiler.h"
+ #include "src/debug/debug.h"
+ #include "src/execution/futex-emulation.h"
++#include "src/execution/reb-memory-request.h"
+ #include "src/heap/factory-inl.h"
+ #include "src/logging/counters.h"
+ #include "src/objects/heap-object-field-inl.h"
+@@ -884,14 +885,22 @@ MaybeDirectHandle<WasmMemoryObject> WasmMemoryObject::New(
+       has_maximum ? std::min(engine_maximum, maximum) : engine_maximum;
+ #endif
+ 
+-  std::unique_ptr<BackingStore> backing_store =
+-      BackingStore::AllocateWasmMemory(isolate, initial, heuristic_maximum,
+-                                       address_type == wasm::AddressType::kI32
+-                                           ? WasmMemoryFlag::kWasmMemory32
+-                                           : WasmMemoryFlag::kWasmMemory64,
+-                                       shared);
++  RebMemoryRequest request(isolate, RebMemoryRequest::kWasmMemory,
++                           uint64_t{static_cast<uint32_t>(initial)} *
++                               wasm::kWasmPageSize);
++  std::unique_ptr<BackingStore> backing_store;
++  if (!request.refused()) {
++    backing_store = BackingStore::AllocateWasmMemory(
++        isolate, initial, heuristic_maximum,
++        address_type == wasm::AddressType::kI32 ? WasmMemoryFlag::kWasmMemory32
++                                                : WasmMemoryFlag::kWasmMemory64,
++        shared);
++  }
+ 
+-  if (!backing_store) return {};
++  if (!backing_store) {
++    request.NoteRefused();
++    return {};
++  }
+ 
+   return New(isolate, {}, std::move(backing_store), maximum, address_type);
+ }
+@@ -1097,6 +1106,12 @@ int32_t WasmMemoryObject::Grow(Isolate* isolate,
+       pages != 0) {
+     return -1;
+   }
++  RebMemoryRequest request(isolate, RebMemoryRequest::kWasmMemory,
++                           uint64_t{pages} * wasm::kWasmPageSize);
++  if (request.refused()) {
++    request.NoteRefused();
++    return -1;
++  }
+   const bool try_grow_in_place =
+       must_grow_in_place || !v8_flags.stress_wasm_memory_moving;
+ 
+@@ -1110,7 +1125,7 @@ int32_t WasmMemoryObject::Grow(Isolate* isolate,
+     if (v8_flags.correctness_fuzzer_suppressions) {
+       FATAL("could not grow wasm memory");
+     }
+-    isolate->NoteRebMemoryLimit(5, uint64_t{pages} * wasm::kWasmPageSize);
++    request.NoteRefused();
+     return -1;
+   }
+ 
+@@ -1187,7 +1202,7 @@ int32_t WasmMemoryObject::Grow(Isolate* isolate,
+     }
+     // Set the non-determinism flag in the WasmEngine.
+     wasm::WasmEngine::set_had_nondeterminism();
+-    isolate->NoteRebMemoryLimit(5, uint64_t{pages} * wasm::kWasmPageSize);
++    request.NoteRefused();
+     return -1;
+   }
+ 
+diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
+index 8a6fdc83..2896cb6b 100644
+--- a/test/cctest/BUILD.gn
++++ b/test/cctest/BUILD.gn
+@@ -153,6 +153,7 @@ v8_cluster_source_set("cctest_sources") {
+     "test-reb-light-wasm.cc",
+     "test-lockers.cc",
+     "test-mementos.cc",
++    "test-reb-full-stack.cc",
+     "test-reb-host-inputs.cc",
+     "test-orderedhashtable.cc",
+     "test-profile-generator.cc",
+diff --git a/test/cctest/test-reb-full-stack.cc b/test/cctest/test-reb-full-stack.cc
+new file mode 100644
+index 00000000..02e607a0
+--- /dev/null
++++ b/test/cctest/test-reb-full-stack.cc
+@@ -0,0 +1,430 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// Pages that ask for more than the machine has: they run out of stack, in their
++// own functions and in V8's, and they are refused memory. Where that happens
++// depends on the process, and on the compilers in it, so the recording says where
++// it did, and a replay does it there.
++//
++// The embedder and the way a page is recorded and replayed are those of
++// test-reb-replay-pages.cc.
++
++#include <atomic>
++
++#define REB_REPLAY_PAGES_INCLUDED
++#include "test/cctest/test-reb-replay-pages.cc"
++#include "src/utils/allocation.h"
++
++#undef UNINITIALIZED_TEST
++#define UNINITIALIZED_TEST(Name)                                        \
++  static void Test##Name();                                             \
++  CcTest register_test_##Name(Test##Name, __FILE__, #Name, true, false, \
++                              nullptr, nullptr);                        \
++  static void Test##Name()
++
++namespace {
++
++// The code of a page has a stack of its own in a simulator, as in no browser.
++#if USE_SIMULATOR
++constexpr bool kIsSimulated = true;
++#else
++constexpr bool kIsSimulated = false;
++#endif  // USE_SIMULATOR
++
++struct Limited {
++  std::vector<uint64_t> words;
++  std::vector<std::string> reports;
++};
++
++// A replay in the interpreter needs more stack than a page in optimized code had.
++// Every thread that runs a test has this much.
++constexpr int kRoomOfAReplay = 6 * 1024;
++
++Limited RecordLimited(const std::string& name, const std::string& code,
++                      const std::string& dump, bool light) {
++  Limited recorded;
++  if (!light) {
++    RebHost host(true, nullptr, 1 << 16);
++    CurrentHost current(&host);
++    PageHost browser(&host);
++    browser.Run(code.c_str());
++    recorded.reports = browser.reports();
++    recorded.words = host.Words();
++    host.set_description(dump);
++    host.DumpRecording("Limit" + name);
++    return recorded;
++  }
++  i::FlagScope<bool> inputs(&i::v8_flags.reb_recording_inputs, true);
++  RebRing ring(1 << 16);
++  RebHost host(false);
++  CHECK(v8::SetNativeRecordingSink(host.isolate(), &ring));
++  CurrentHost current(&host);
++  PageHost browser(&host);
++  browser.Run(code.c_str());
++  recorded.reports = browser.reports();
++  recorded.words = ring.Words();
++  CHECK(v8::SetNativeRecordingSink(host.isolate(), nullptr));
++  WriteRecording("Light_Limit" + name, ring.Finished(), {}, dump, {});
++  return recorded;
++}
++
++// Records |code| with every step and light, and replays both. What the page
++// tells the browser is an input of the recording, so a replay that has another
++// value leaves it.
++std::vector<std::string> CheckLimited(const std::string& name,
++                                      const std::string& code) {
++  std::vector<std::string> told;
++  if (kIsSimulated) return told;
++  const std::string dump = DumpOfAPage();
++  for (bool light : {false, true}) {
++    const Limited recorded = RecordLimited(name, code, dump, light);
++    std::string text;
++    for (const std::string& line : recorded.reports) text += line + "\n";
++    std::printf("reb full stack, %s, %s:\n%s", name.c_str(),
++                light ? "light" : "complete", text.c_str());
++    i::FlagScope<int> room(&i::v8_flags.stack_size, kRoomOfAReplay);
++    const PlayedBack replayed = Replay(recorded.words, dump);
++    CHECK(replayed.outcome.verdict == replay::Verdict::kMatched);
++    CHECK(replayed.compared_all);
++    CHECK_EQ(0, replayed.unsure);
++    CHECK(replayed.guesses.empty());
++    told.push_back(text);
++  }
++  return told;
++}
++
++// What else runs on the machine while a page is recorded: |room| bytes are left
++// for buffers, and |taken| bytes of the addresses in the sandbox are gone.
++class BusyMachine final : public v8::ArrayBuffer::Allocator {
++ public:
++  BusyMachine(size_t room, size_t taken)
++      : left_(static_cast<int64_t>(room)), size_(taken) {
++    CcTest::set_array_buffer_allocator(this);
++    if (size_ > 0) {
++      taken_ = i::AllocatePages(GetPageAllocator(), size_, i::GB,
++                                v8::PageAllocator::kNoAccess);
++      CHECK_NOT_NULL(taken_);
++    }
++  }
++  ~BusyMachine() override {
++    if (taken_ != nullptr) i::FreePages(GetPageAllocator(), taken_, size_);
++    CcTest::set_array_buffer_allocator(before_);
++  }
++  void* Allocate(size_t length) override {
++    const int64_t size = static_cast<int64_t>(length);
++    if (left_.fetch_sub(size) >= size) {
++      if (void* data = before_->Allocate(length)) return data;
++    }
++    left_ += size;
++    return nullptr;
++  }
++  void* AllocateUninitialized(size_t length) override {
++    return Allocate(length);
++  }
++  void Free(void* data, size_t length) override {
++    before_->Free(data, length);
++    left_ += static_cast<int64_t>(length);
++  }
++  v8::PageAllocator* GetPageAllocator() override {
++    return before_->GetPageAllocator();
++  }
++
++ private:
++  v8::ArrayBuffer::Allocator* const before_ = CcTest::array_buffer_allocator();
++  std::atomic<int64_t> left_;
++  const size_t size_;
++  void* taken_ = nullptr;
++};
++
++// The requests that were refused, as "limit size number".
++std::vector<std::string> RefusalsOf(const std::vector<uint64_t>& words) {
++  std::vector<std::string> all;
++  const replay::Stream stream = replay::DecodeStream(Ended(words));
++  for (const replay::HostRecord& record : stream.records) {
++    if (record.kind != reb::kRecordRead || (record.payload & 0xff) != 5) {
++      continue;
++    }
++    std::string text;
++    for (uint64_t word : record.words) text += std::to_string(word) + " ";
++    all.push_back(text.substr(0, text.size() - 1));
++  }
++  return all;
++}
++
++// Records |code| on a busy machine and on an idle one, with every step and light.
++// The replays all have the idle one.
++void CheckRefused(const std::string& name, const std::string& code, size_t room,
++                  size_t taken) {
++  const std::string dump = DumpOfAPage();
++  for (bool light : {false, true}) {
++    Limited busy, idle;
++    {
++      BusyMachine machine(room, taken);
++      busy = RecordLimited(name, code, dump, light);
++    }
++    idle = RecordLimited(name + "Idle", code, dump, light);
++    for (const Limited* one : {&busy, &idle}) {
++      std::printf("reb refused memory, %s, %s, %s:\n", name.c_str(),
++                  light ? "light" : "complete", one == &busy ? "busy" : "idle");
++      for (const std::string& line : one->reports) puts(line.c_str());
++      for (const std::string& line : RefusalsOf(one->words)) puts(line.c_str());
++      const PlayedBack replayed = Replay(one->words, dump);
++      CHECK(replayed.outcome.verdict == replay::Verdict::kMatched);
++      CHECK(replayed.compared_all);
++      CHECK_EQ(0, replayed.unsure);
++    }
++    CHECK(busy.reports != idle.reports);
++    CHECK_LT(2, RefusalsOf(busy.words).size());
++    CHECK(RefusalsOf(idle.words).empty());
++  }
++}
++
++// Counts how many a page can have, up to |most|.
++const char kGrab[] = R"JS(
++  let kept = [];
++  const grab = (make, most) => {
++    let end = '';
++    try { while (kept.length < most) kept.push(make(kept.length)); }
++    catch (e) { end = ' ' + e; }
++    const text = kept.length + end;
++    kept = [];
++    return text;
++  };
++)JS";
++
++}  // namespace
++
++// The same call of one of V8's functions, from one place: only the list tells the
++// one that has no room from those before it.
++UNINITIALIZED_TEST(RebFullStackInAFunctionOfV8) {
++  const std::vector<std::string> told = CheckLimited("Spread", R"JS(
++    const tryTo = (f, ...given) => {
++      try { return f(...given); } catch (e) { return e.message; }
++    };
++    const largest = (list) => {
++      try { return Math.max(...list); } catch (e) { return e.message; }
++    };
++    const text = (bytes) => {
++      try { return String.fromCharCode.apply(null, bytes).length; }
++      catch (e) { return e.name; }
++    };
++    const all = [largest([1, 2, 3]), largest(new Array(500000).fill(7)),
++                 largest([4, 5]), largest(new Array(500000).fill(8)),
++                 text([65, 66]), text(new Uint8Array(1e6)), text([67]),
++                 tryTo(largest, [6])];
++    report(all.join());
++  )JS");
++  for (const std::string& one : told) {
++    CHECK_EQ(std::string("3,Maximum call stack size exceeded,5,"
++                         "Maximum call stack size exceeded,2,RangeError,1,6\n"),
++             one);
++  }
++}
++
++// How many arguments a call can have: the last that has room and the first that
++// has none are one apart.
++UNINITIALIZED_TEST(RebFullStackMostArguments) {
++  CheckLimited("Arguments", R"JS(
++    let fits = 1, fails = 1 << 20;
++    while (fails - fits > 1) {
++      const middle = (fits + fails) >> 1;
++      try { Math.max.apply(null, new Uint8Array(middle)); fits = middle; }
++      catch (e) { fails = middle; }
++    }
++    report(fits + ' ' + fails);
++  )JS");
++}
++
++// V8's function calls the page before it has no room: how often it did is what
++// the page can tell.
++UNINITIALIZED_TEST(RebFullStackAfterV8CalledThePage) {
++  CheckLimited("Nested", R"JS(
++    let calls = 0;
++    const nest = (depth, end) => {
++      let all = end;
++      for (let i = 0; i < depth; i++) all = i % 100 ? [all] : {all, toJSON};
++      return all;
++    };
++    function toJSON() { calls++; return this.all; }
++    const write = (value) => {
++      calls = 0;
++      let how;
++      try { how = JSON.stringify(value).length; } catch (e) { how = e.name; }
++      return how + ' after ' + calls;
++    };
++    report([write(nest(5, 1)), write(nest(200, 1)), write(nest(200000, 1)),
++            write(nest(3, 2)), write(nest(150000, 1))].join());
++    const read = (text) => {
++      try { return JSON.parse(text).length; } catch (e) { return e.name; }
++    };
++    report([read('[1]'), read('['.repeat(3e5) + ']'.repeat(3e5))].join());
++    const flat = (value) => {
++      try { return value.flat(Infinity).length; } catch (e) { return e.name; }
++    };
++    report([flat([1, [2]]), flat(nest(99, 1)),
++            flat(new Array(3e5).fill(0).reduce((all) => [all], 1))].join());
++    const compiles = (text) => {
++      try { return new RegExp(text).source.length; } catch (e) { return e.name; }
++    };
++    report([compiles('(a)'), compiles('('.repeat(1e5) + ')'.repeat(1e5))].join());
++  )JS");
++}
++
++// How deep the page came, and what a handler does that runs with the stack full.
++UNINITIALIZED_TEST(RebFullStackInThePage) {
++  CheckLimited("Page", R"JS(
++    let n = 0, why;
++    const row = (e) => [e.name, e.message, String(e.stack).split('\n').length];
++    const go = () => { n++; try { go(); } catch (e) { why ||= [n, ...row(e)]; } };
++    go();
++    report(why.join() + ' ' + n);
++    n = 0;
++    const deep = (left) => { n++; return left ? 1 + deep(left - 1) : 0; };
++    for (let i = 0; i < 300; i++) deep(50);
++    for (const depth of [100, 1e6, 200, 1e6, 3000]) {
++      n = 0;
++      let how;
++      try { how = deep(depth); } catch (e) { how = e.name; }
++      report(how + ' ' + n);
++    }
++    let left = 0, most = 0;
++    class Tree {
++      get child() { most++; return left-- > 0 ? new Tree().child : most; }
++      toString() { most++; return left-- > 0 ? `${new Tree()}` : 'end'; }
++    }
++    for (const depth of [50, 1e6, 60]) {
++      for (const how of [(t) => t.child, (t) => String(t)]) {
++        left = depth; most = 0;
++        let end;
++        try { end = how(new Tree()); } catch (e) { end = e.name; }
++        report(end + ' ' + most);
++      }
++    }
++  )JS");
++}
++
++// V8 does not call the page's own formatter when it finds no room, and the page
++// gets another text then.
++UNINITIALIZED_TEST(RebFullStackBeforeTheFormatter) {
++  CheckLimited("Formatter", R"JS(
++    let formatted = 0, plain = 0, thrown = 0;
++    Error.prepareStackTrace = (error, sites) => { formatted++; return sites; };
++    const go = (depth) => {
++      let below = 0;
++      try { below = go(depth + 1); } catch {}
++      if (below < 2000) {
++        try { if (typeof new Error('here').stack == 'string') plain++; }
++        catch { thrown++; }
++      }
++      return below + 1;
++    };
++    report([go(0) > 200, formatted > 0, plain > 0].join());
++    report([formatted, plain, thrown].join());
++  )JS");
++}
++
++// Each call has functions of V8's between those of the page.
++UNINITIALIZED_TEST(RebFullStackThroughFunctionsOfV8) {
++  CheckLimited("Through", R"JS(
++    let n = 0;
++    const ways = {
++      map: (f) => [1].map(f)[0],
++      sort: (f) => { [2, 1].sort(() => { f(); return 0; }); return 1; },
++      replace: (f) => 'a'.replace(/a/, f),
++      reduce: (f) => [1, 2].reduce(f),
++      apply: (f) => Reflect.apply(f, null, [1, 2, 3]),
++      bind: (f) => f.bind(null, 1)(2),
++      json: (f) => JSON.parse('1', f),
++      proxy: (f) => new Proxy({}, {get: f}).x,
++      make: (f) => { new (class { constructor() { f(); } })(); return 1; },
++      iterate: (f) => { for (const x of {*[Symbol.iterator]() { yield f(); }}) return x; },
++      spread: (f) => Math.max(...[1, 2].map(() => f() ? 1 : 2)),
++    };
++    for (const [name, way] of Object.entries(ways)) {
++      let left = 0;
++      const f = () => { n++; return left-- > 0 ? way(f) : 1; };
++      for (const depth of [30, 1e6, 20]) {
++        n = 0; left = depth;
++        let how;
++        try { how = typeof way(f); } catch (e) { how = e.name; }
++        report([name, how, n].join());
++      }
++    }
++  )JS");
++}
++
++#if V8_ENABLE_WEBASSEMBLY
++// A function of WebAssembly that counts and calls itself, and one that does so
++// through a function of the page.
++UNINITIALIZED_TEST(RebFullStackInWebAssembly) {
++  CheckLimited("Wasm", R"JS(
++    // (import "m" "f" (func $f)) (global $n (export "n") (mut i32) (i32.const 0))
++    // (func $r (export "r") n = n + 1; call $r)
++    // (func (export "s") n = n + 1; call $f)
++    const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
++      1, 4, 1, 96, 0, 0, 2, 7, 1, 1, 109, 1, 102, 0, 0, 3, 3, 2, 0, 0,
++      6, 6, 1, 127, 1, 65, 0, 11, 7, 13, 3, 1, 110, 3, 0, 1, 114, 0, 1,
++      1, 115, 0, 2, 10, 23, 2, 11, 0, 35, 0, 65, 1, 106, 36, 0, 16, 1, 11,
++      9, 0, 35, 0, 65, 1, 106, 36, 0, 16, 0, 11]);
++    let depth = 0, left = 0;
++    const {r, s, n} = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
++      m: {f() { depth++; if (left-- > 0) s(); }},
++    }).exports;
++    for (let i = 0; i < 3; i++) {
++      n.value = 0;
++      let how;
++      try { how = r(); } catch (e) { how = e.name; }
++      report(how + ' ' + n.value);
++    }
++    for (left of [10, 1e6, 20]) {
++      n.value = depth = 0;
++      let how;
++      try { how = s(); } catch (e) { how = e.name; }
++      report([how, n.value, depth].join());
++    }
++  )JS");
++}
++#endif  // V8_ENABLE_WEBASSEMBLY
++
++// Every way in which a page asks for the memory of a buffer. The machine that has
++// too little of it says so to the page as an error.
++UNINITIALIZED_TEST(RebRefusedMemoryOfABuffer) {
++  CheckRefused("Buffers", std::string(kGrab) + R"JS(
++    const MB = 1 << 20;
++    const small = () => new ArrayBuffer(8);
++    const ways = {
++      buffer: () => new ArrayBuffer(MB),
++      view: () => new Float64Array(MB / 8),
++      shared: () => new SharedArrayBuffer(MB),
++      transfer: () => small().transfer(MB),
++      fixed: () => small().transferToFixedLength(MB),
++      base64: () => Uint8Array.fromBase64('AAAA'.repeat(MB / 3)),
++      hex: () => Uint8Array.fromHex('00'.repeat(MB)),
++      slice: (n) => n ? kept[0].slice(0) : new ArrayBuffer(MB),
++    };
++    for (const [name, way] of Object.entries(ways)) {
++      report(name + ' ' + grab(way, 24));
++    }
++  )JS", 16 * i::MB, 0);
++}
++
++#if V8_ENABLE_SANDBOX
++// Those take addresses in the sandbox, which has 1 TB of them, and memory only
++// where the page writes.
++UNINITIALIZED_TEST(RebRefusedMemoryThatCanGrow) {
++  CheckRefused("Growable", std::string(kGrab) + R"JS(
++    const GB = 2 ** 30;
++    const ways = {
++      buffer: () => new ArrayBuffer(1, {maxByteLength: 16 * GB}),
++      shared: () => new SharedArrayBuffer(1, {maxByteLength: 16 * GB}),
++      memory: () => new WebAssembly.Memory({initial: 1}),
++    };
++    if (!globalThis.WebAssembly) delete ways.memory;
++    for (const [name, way] of Object.entries(ways)) {
++      report(name + ' ' + grab(way, name == 'memory' ? 60 : 30));
++    }
++  )JS", i::GB, 600 * size_t{i::GB});
++}
++#endif  // V8_ENABLE_SANDBOX
+diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
+index 8204dbd2..ae839b01 100644
+--- a/test/cctest/test-reb-host-inputs.cc
++++ b/test/cctest/test-reb-host-inputs.cc
+@@ -4157,8 +4157,15 @@ UNINITIALIZED_TEST(RebHostStackOverflowIsRecordedWhenTheStackIsNearlyGone) {
+     if ((record->payload & 0xff) == 4) overflows.push_back(record);
+   }
+   CHECK_EQ(1, overflows.size());
+-  CHECK_EQ(2, overflows[0]->words.size());
+-  CHECK_LE(overflows[0]->words[1], overflows[0]->words[0]);  // used reached the limit
++  const std::vector<uint64_t>& words = overflows[0]->words;
++  CHECK_LE(12, words.size());
++  CHECK_LE(words[1], words[0]);  // used reached the limit
++  CHECK_LT(100, words[2]);       // the functions of the page
++  CHECK_EQ(0, words[3]);         // and those of WebAssembly
++  CHECK_EQ(1, words[5] >> 32);   // the place is in JavaScript
++  // No more room below the last function than there is. Less than none when that
++  // stands behind the limit.
++  CHECK_LE(static_cast<int64_t>(words[8]), static_cast<int64_t>(words[1]));
+   CHECK_EQ(1, CallsWithArguments(stream, 1).size());
+   host.DumpRecording(__func__);
+ }
+diff --git a/test/cctest/test-reb-light-recording.cc b/test/cctest/test-reb-light-recording.cc
+index 61a0577e..2b4628c5 100644
+--- a/test/cctest/test-reb-light-recording.cc
++++ b/test/cctest/test-reb-light-recording.cc
+@@ -14,6 +14,8 @@
+ //   REB_LIGHT_PLACE   what it costs to say where the page called from
+ //   REB_LIGHT_COST    time without recording, light, with everything
+ 
++#include <bit>
++
+ #include "include/v8-fast-api-calls.h"
+ #include "src/date/date.h"
+ #include "src/execution/frames-inl.h"
+@@ -1982,7 +1984,7 @@ UNINITIALIZED_TEST(RebLightStackOverflowDepthDependsOnTheTier) {
+     const size_t overflows = outcome.facts.overflows.size();
+     uint64_t functions = 0;
+     if (overflows > 0) {
+-      CHECK_EQ(3, outcome.facts.overflows[0].size());
++      CHECK_LE(12, outcome.facts.overflows[0].size());
+       functions = outcome.facts.overflows[0][2];
+     }
+     std::printf(
+@@ -2007,6 +2009,57 @@ UNINITIALIZED_TEST(RebLightStackOverflowDepthDependsOnTheTier) {
+   findings.Expect(differs > 0, "a tier that reaches another depth");
+ }
+ 
++// Only the list tells the call of V8's function that found no room from those
++// before it, at the same place and as deep. The record says which call it was, the
++// same at every tier, as far as the compiler kept the variables.
++UNINITIALIZED_TEST(RebLightAFullStackInV8IsTheSameCallAtEveryTier) {
++  Findings findings;
++  Program program;
++  program.name = "stack_overflow_in_v8";
++  program.define =
++      "const lists = [[1, 2], new Array(500000).fill(7), [3],\n"
++      "               new Array(500000).fill(8)];\n"
++      "function program(n) {\n"
++      "  const list = lists[n % 4];\n"
++      "  try { return Math.max(...list); } catch (e) { return e.name + n; }\n"
++      "}";
++  program.warm = 0;
++  program.hot = 1;
++  program.after = "[program(2), program(3), program(5)].join()";
++  std::vector<std::vector<uint64_t>> plain;
++  for (Tier tier :
++       {Tier::kIgnition, Tier::kSparkplug, Tier::kMaglev, Tier::kTurbofan}) {
++    Setting setting;
++    setting.tier = tier;
++    const LightOutcome outcome = RunLight(program, setting);
++    CHECK_EQ(std::string("3,RangeError3,RangeError5"), outcome.results.back());
++    const std::vector<std::vector<uint64_t>>& ends = outcome.facts.overflows;
++    CHECK_EQ(3, ends.size());
++    std::printf("REB_LIGHT_STACK_IN_V8 tier=%s ran_at=%s\n", TierName(tier),
++                outcome.tier.c_str());
++    for (const std::vector<uint64_t>& end : ends) CHECK_EQ(12, end.size());
++    if (tier == Tier::kIgnition) plain = ends;
++    for (size_t at = 0; at < ends.size(); ++at) {
++      // The functions, where they stand, and the place in the innermost one.
++      for (int word = 2; word < 8; ++word) {
++        findings.Expect(ends[at][word] == plain[at][word],
++                        "word " + std::to_string(word) + " of overflow " +
++                            std::to_string(at) + " at " + TierName(tier));
++      }
++      findings.Expect((ends[at][11] & ~plain[at][11]) == 0 &&
++                          std::popcount(ends[at][11]) >= 4,
++                      std::string("the known variables at ") + TierName(tier));
++      if (ends[at][11] == plain[at][11]) {
++        findings.Expect(ends[at][10] == plain[at][10],
++                        std::string("the variables at ") + TierName(tier));
++      }
++    }
++    // Another list, and the same one with another number.
++    findings.Expect(ends[0][10] != ends[1][10] && ends[0][10] != ends[2][10],
++                    std::string("each call is another at ") + TierName(tier));
++  }
++}
++
+ // --- What a replay can check -------------------------------------------------
+ 
+ namespace {
+@@ -2193,8 +2246,7 @@ UNINITIALIZED_TEST(RebLightEachFastCallFlagBreaksTheCoverageClaim) {
+ #endif
+ }
+ 
+-// A full recording has nothing of the light one's: its readers know neither a
+-// place nor a third word of a stack overflow.
++// A full recording has nothing of the light one's: its readers know no place.
+ UNINITIALIZED_TEST(RebLightLeavesTheFullStreamAsItWas) {
+   Setting setting;
+   setting.mode = Mode::kEverything;
+@@ -2211,7 +2263,7 @@ UNINITIALIZED_TEST(RebLightLeavesTheFullStreamAsItWas) {
+   CHECK_EQ(0, facts.kinds[reb::kRecordPlace]);
+   CHECK_EQ(1, facts.kinds[reb::kRecordCall]);
+   CHECK_EQ(1, facts.overflows.size());
+-  CHECK_EQ(2, facts.overflows[0].size());
++  CHECK_LE(12, facts.overflows[0].size());
+   CHECK_LT(0, facts.loose_words);
+   CHECK(!IsLight(facts));
+ }
+diff --git a/test/cctest/test-reb-replay-pages.cc b/test/cctest/test-reb-replay-pages.cc
+index 64d778a5..63a20563 100644
+--- a/test/cctest/test-reb-replay-pages.cc
++++ b/test/cctest/test-reb-replay-pages.cc
+@@ -595,6 +595,7 @@ struct PlayedBack {
+   replay::Outcome outcome;
+   bool compared_all;
+   Guesses guesses;  // what the replay chose where the recording does not say
++  uint64_t unsure;  // and where it says of a full stack or memory too little
+ };
+ 
+ // Replays a recording here, on the global that |dump| describes or, without one,
+@@ -625,6 +626,7 @@ PlayedBack Replay(const std::vector<uint64_t>& words, const std::string& dump) {
+     CHECK(session.builder()->problems().empty());
+   }
+   replayed.guesses = session.replayer()->guesses();
++  replayed.unsure = session.unsure_overflows() + session.unsure_refusals();
+   return replayed;
+ }
+ 

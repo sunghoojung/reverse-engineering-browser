@@ -906,22 +906,7 @@ impl Inputs {
             )));
         }
         if number == self.places + 1 {
-            let script_and_kind = r.raw()?;
-            let _function_and_offset = r.raw()?;
-            let start = r.raw()?;
-            let (script, language) = (script_and_kind as u32, script_and_kind >> 32);
-            match language {
-                1 if r.reg.script(script).is_none() => {
-                    return Err(StreamError::at_word(
-                        Reason::Undefined,
-                        r.rec.index,
-                        format!("host_place names script {script}, whose text the stream lacks"),
-                    ));
-                }
-                1 if start >> 32 == 0 => {}
-                2 if start == 0 => {}
-                _ => return Err(r.bad("host_place names no kind of code or a wrong start")),
-            }
+            place(r)?;
             self.places = number;
         }
         self.place = number;
@@ -1141,6 +1126,56 @@ fn callback(r: &mut Reader) -> Result<Option<u32>> {
     Ok(None)
 }
 
+/// The words of a place in the page's code.
+fn place(r: &mut Reader) -> Result<()> {
+    let script_and_kind = r.raw()?;
+    let _function_and_offset = r.raw()?;
+    let start = r.raw()?;
+    let (script, language) = (script_and_kind as u32, script_and_kind >> 32);
+    match language {
+        // A full stream names the script where the function enters.
+        1 if r.reg.begin.is_some_and(|b| b.light()) && r.reg.script(script).is_none() => {
+            Err(StreamError::at_word(
+                Reason::Undefined,
+                r.rec.index,
+                format!("a place names script {script}, whose text the stream lacks"),
+            ))
+        }
+        1 if start >> 32 == 0 => Ok(()),
+        2 if start == 0 => Ok(()),
+        _ => Err(r.bad("a place names no kind of code or a wrong start")),
+    }
+}
+
+/// The fewest words that say where the page ran out of stack, from V8 patch
+/// 0054 on.
+const FULL_STACK_WORDS: usize = 12;
+
+fn full_stack(r: &mut Reader) -> Result<()> {
+    // The stack used and its limit, the functions of JavaScript and of
+    // WebAssembly on it, and a digest of where they stand.
+    for _ in 0..2 {
+        r.raw()?;
+    }
+    let functions = r.raw()?.saturating_add(r.raw()?);
+    r.raw()?;
+    if functions > 0 {
+        place(r)?;
+    } else {
+        for _ in 0..3 {
+            if r.raw()? != 0 {
+                return Err(r.bad("a full stack without a function names a place"));
+            }
+        }
+    }
+    // The room below that function, how deep V8 was in its own, and a digest of
+    // the variables with one bit for each that is in it.
+    while r.at < r.rec.count {
+        r.raw()?;
+    }
+    Ok(())
+}
+
 fn read(r: &mut Reader) -> Result<Option<u32>> {
     reserved(r.rec, 0xffff)?;
     let payload = r.rec.header.payload;
@@ -1172,11 +1207,16 @@ fn read(r: &mut Reader) -> Result<Option<u32>> {
         }
         4 => {
             no_flags(r)?;
-            r.raw()?;
-            r.raw()?;
-            // A light stream says how many functions were on the stack.
-            if r.reg.begin.is_some_and(|b| b.light()) {
+            if r.rec.count >= FULL_STACK_WORDS {
+                full_stack(r)?;
+            } else {
+                // Before V8 patch 0054. A light stream said how many functions
+                // were on the stack.
                 r.raw()?;
+                r.raw()?;
+                if r.reg.begin.is_some_and(|b| b.light()) {
+                    r.raw()?;
+                }
             }
         }
         5 => {
@@ -1186,6 +1226,11 @@ fn read(r: &mut Reader) -> Result<Option<u32>> {
                 return Err(r.bad("a memory limit read names an unknown limit"));
             }
             r.raw()?;
+            // Which of the page's requests the machine refused, from V8 patch
+            // 0054 on. The other limits are V8's own.
+            if matches!(what, 1 | 5) && r.at < r.rec.count && r.raw()? == 0 {
+                return Err(r.bad("a memory limit read numbers a request 0"));
+            }
         }
         6 => {
             if flags & !1 != 0 {

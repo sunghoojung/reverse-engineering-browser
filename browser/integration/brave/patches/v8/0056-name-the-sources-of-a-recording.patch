@@ -1,5 +1,5 @@
 diff --git a/BUILD.gn b/BUILD.gn
-index 0b795b9e..b48c5649 100644
+index ed4c1e74..bcc6eaa4 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
 @@ -3052,6 +3052,19 @@ action("generate_bytecode_builtins_list") {
@@ -22,7 +22,7 @@ index 0b795b9e..b48c5649 100644
  # Template to generate different V8 snapshots based on different runtime flags.
  # Can be invoked with run_mksnapshot(<name>). The target will resolve to
  # run_mksnapshot_<name>. If <name> is "default", no file suffixes will be used.
-@@ -7277,6 +7290,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
+@@ -7281,6 +7294,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
    ]
  
    deps = [
@@ -31,10 +31,10 @@ index 0b795b9e..b48c5649 100644
      ":v8_bigint",
      ":v8_headers",
 diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
-index 3fbf08b6..3dc662b6 100644
+index c4fc089d..f56e3359 100644
 --- a/src/execution/isolate.cc
 +++ b/src/execution/isolate.cc
-@@ -6542,7 +6542,7 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
+@@ -6534,7 +6534,7 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
              base::TimeTicks::Now().since_origin().InNanoseconds()),
          (uint64_t{V8_MAJOR_VERSION} << 48) | (uint64_t{V8_MINOR_VERSION} << 32) |
              (uint64_t{V8_BUILD_NUMBER} << 16) | uint64_t{V8_PATCH_LEVEL},
@@ -98,10 +98,10 @@ index 4d867e62..4bfa3abe 100644
               uint16_t version = v8::kNativeRecordingVersion);
  
 diff --git a/src/reb-replay/main.cc b/src/reb-replay/main.cc
-index e2226986..b48f4277 100644
+index 3c887566..94093cd7 100644
 --- a/src/reb-replay/main.cc
 +++ b/src/reb-replay/main.cc
-@@ -296,6 +296,15 @@ class Program final {
+@@ -308,6 +308,15 @@ class Program final {
      if (outcome.verdict != Verdict::kMatched && !unknown_stacks.empty()) {
        why += "; before that, " + unknown_stacks;
      }
@@ -117,7 +117,7 @@ index e2226986..b48f4277 100644
      std::string lacks;
      for (const std::string& one : lacking) {
        if (!lacks.empty()) lacks += ", ";
-@@ -338,8 +347,12 @@ class Program final {
+@@ -350,8 +359,12 @@ class Program final {
      text += "  \"replayed_words\": " + std::to_string(end) + ",\n";
      text += "  \"v8\": \"" + std::string(V8_VERSION_STRING) + "\",\n";
      text += "  \"flag_hash\": {\"recorded\": " +
@@ -133,10 +133,10 @@ index e2226986..b48f4277 100644
              std::to_string(replayer == nullptr ? 0 : replayer->answered()) +
              ",\n  \"records_played\": " +
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
-index 5a303694..54785311 100644
+index a3d16d15..7aacf5eb 100644
 --- a/src/reb-replay/session.cc
 +++ b/src/reb-replay/session.cc
-@@ -196,7 +196,7 @@ Session::~Session() = default;
+@@ -200,7 +200,7 @@ Session::~Session() = default;
  uint64_t Session::recorded_version() const {
    return stream_.begin.size() > 1 ? stream_.begin[1] : 0;
  }
@@ -146,10 +146,10 @@ index 5a303694..54785311 100644
  }
  
 diff --git a/src/reb-replay/session.h b/src/reb-replay/session.h
-index de116d0c..9cb4d4fc 100644
+index 48924a7b..2e682044 100644
 --- a/src/reb-replay/session.h
 +++ b/src/reb-replay/session.h
-@@ -128,10 +128,12 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+@@ -137,10 +137,12 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
    // How many stand before the page read something that the recording does not say,
    // when it did.
    std::optional<uint64_t> states_known() const { return states_known_; }

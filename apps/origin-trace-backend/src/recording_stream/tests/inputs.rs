@@ -317,6 +317,9 @@ fn every_record_and_sub_kind_in_its_layout_is_whole() {
     for limit in 1..=5u64 {
         s.rec(0x39, 5, &[&[limit, 1 << 33]]);
     }
+    // From V8 patch 0054 on these say which request was refused.
+    s.rec(0x39, 5, &[&[1, 1 << 32, 4]]);
+    s.rec(0x39, 5, &[&[5, 65536, 125]]);
     s.rec(
         0x39,
         6,
@@ -587,6 +590,16 @@ fn damaged_records_are_refused_at_the_word() {
         (
             "a memory limit that is unknown",
             Box::new(|s| s.rec(0x39, 5, &[&[6, 100]])),
+            Reason::BadWord,
+        ),
+        (
+            "a request for memory without a number",
+            Box::new(|s| s.rec(0x39, 5, &[&[1, 100, 0]])),
+            Reason::BadWord,
+        ),
+        (
+            "a numbered request for a limit of V8's own",
+            Box::new(|s| s.rec(0x39, 5, &[&[4, 100, 1]])),
             Reason::BadWord,
         ),
         (

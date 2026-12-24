@@ -17,7 +17,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -443,10 +442,13 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     }
   }
 
-  // The renderer hears why the authorization ended with the end of its pipe,
+  // The renderer hears why the authorization ended before the end of its pipe,
   // for the record it writes: a lost peer is one that gives no reason.
   void ResetAgent() {
-    agent_.ResetWithReason(last_clear_, std::string_view());
+    if (agent_.is_bound()) {
+      agent_->Ended(last_clear_);
+    }
+    agent_.reset();
     broker_.reset();
   }
 

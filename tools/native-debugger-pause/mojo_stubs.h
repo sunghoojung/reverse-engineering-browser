@@ -3,9 +3,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this file,
 // You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Mojo pipes, working, with the three rules these files live by: messages of
-// one pipe arrive in order, nothing is ordered between two pipes, and an answer
-// destroyed without being given while its pipe is open ends the process.
+// Mojo pipes, working, with the four rules these files live by: messages of
+// one pipe arrive in order, nothing is ordered between two pipes, an answer
+// destroyed without being given while its pipe is open ends the process, and so
+// does a reset with a reason while an answer is still to come
+// (InterfaceEndpointClient::PassHandle).
 #ifndef REB_TOOLS_NATIVE_DEBUGGER_PAUSE_MOJO_STUBS_H_
 #define REB_TOOLS_NATIVE_DEBUGGER_PAUSE_MOJO_STUBS_H_
 
@@ -67,6 +69,7 @@ class Pipe : public PipeEnds, public std::enable_shared_from_this<Pipe<T>> {
     }
   }
   void BindRemote(stand_in::Queue queue) { remote_queue_ = queue; }
+  [[nodiscard]] bool WaitsForAnswers() const { return !owed_.empty(); }
   void CloseRemote(std::uint32_t reason = 0) {
     if (std::exchange(remote_open_, false)) {
       reason_ = reason;
@@ -250,12 +253,12 @@ class RemoteEnd {
   void set_disconnect_handler(base::OnceClosure handler) {
     pipe_->remote_lost = std::move(handler);
   }
-  void reset() { ResetWithReason(0, std::string_view()); }
+  void reset() { Close(0); }
   void ResetWithReason(const std::uint32_t reason, std::string_view) {
-    proxy_.reset();
-    if (pipe_) {
-      std::exchange(pipe_, nullptr)->CloseRemote(reason);
+    if (pipe_ && pipe_->WaitsForAnswers()) {
+      stand_in::Crash("a Mojo remote was reset with a reason while an answer is still to come");
     }
+    Close(reason);
   }
   bool is_bound() const { return pipe_ != nullptr; }
   T* get() const { return proxy_.get(); }
@@ -274,6 +277,13 @@ class RemoteEnd {
   }
 
  private:
+  void Close(const std::uint32_t reason) {
+    proxy_.reset();
+    if (pipe_) {
+      std::exchange(pipe_, nullptr)->CloseRemote(reason);
+    }
+  }
+
   std::shared_ptr<Pipe<T>> pipe_;
   std::unique_ptr<T> proxy_;
 };

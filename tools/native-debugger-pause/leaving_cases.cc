@@ -6,6 +6,7 @@
 // A document that goes while it is stopped: the stop ends, the task it was in
 // runs to its end, the document says its goodbyes, and only then is it gone.
 // The order of a page that never stopped.
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -125,6 +126,33 @@ void LeaveWhileStopped(Tab& tab, const Way way) {
   tab.StopAt(ChildIsSelected(way) ? *tab.child : *tab.top, kThrow);
   tab.StoppedState();
   tab.Do([&] { Leave(tab, way); });
+  std::vector<std::string> expected = GoodbyesOf(way);
+  expected.insert(expected.begin(), "task " + std::to_string(target));
+  tab.Eventually([&] { return tab.page.did.size() >= expected.size(); },
+                 "the task ended and the goodbyes were said");
+  tab.Settle();
+  tab.CheckDid(expected);
+  CheckGone(tab);
+}
+
+// The same with a state read and a command that the page has not answered yet,
+// as a client that polls nearly always has. Each has its answer.
+void LeaveUnderCommands(Tab& tab, const Way way) {
+  const std::uint64_t target = ChildIsSelected(way) ? Tab::kChild : Tab::kTop;
+  tab.Select(target);
+  tab.StopAt(ChildIsSelected(way) ? *tab.child : *tab.top, kThrow);
+  tab.StoppedState();
+  tab.Do([] { World::Get().renderer_blocked = true; });
+  std::future<Reply> command =
+      tab.AskSoon(Operation::kPause, target, 0, R"({"action":"pause","confirm_pause":true})");
+  std::future<Reply> state = tab.AskSoon(Operation::kState, 0, 0, "");
+  tab.Eventually([] { return World::Get().Waiting(Queue::kInspector) >= 2; },
+                 "both are with the renderer");
+  tab.Do([&] {
+    Leave(tab, way);
+    World::Get().renderer_blocked = false;
+  });
+  Check(command.get().arrived && state.get().arrived, "an answer to both");
   std::vector<std::string> expected = GoodbyesOf(way);
   expected.insert(expected.begin(), "task " + std::to_string(target));
   tab.Eventually([&] { return tab.page.did.size() >= expected.size(); },
@@ -325,6 +353,8 @@ void AddLeavingCases(std::vector<Case>& cases) {
   for (const auto& [way, name] : kWays) {
     cases.push_back({std::string(name) + " while it is stopped",
                      [way](Tab& tab) { LeaveWhileStopped(tab, way); }});
+    cases.push_back({std::string(name) + " while it is stopped, under commands",
+                     [way](Tab& tab) { LeaveUnderCommands(tab, way); }});
     cases.push_back({std::string(name) + " while another document is stopped",
                      [way](Tab& tab) { LeaveWhileStoppedElsewhere(tab, way); }});
     cases.push_back({std::string(name) + " with a stop in its goodbyes",

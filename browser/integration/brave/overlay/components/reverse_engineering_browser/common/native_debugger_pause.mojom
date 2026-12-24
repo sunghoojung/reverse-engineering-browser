@@ -51,6 +51,10 @@ interface NativeDebuggerPauseAgent {
                               bool paused,
                               bool resumed,
                               string result);
+  // The last message of this pipe: the clear reason of the authorization that
+  // ends with it. Mojo allows no reason with the end of a pipe itself while a
+  // command still waits for its answer, and one nearly always does.
+  Ended(uint8 reason);
 };
 
 // Implemented in the browser process, which is never paused. The renderer

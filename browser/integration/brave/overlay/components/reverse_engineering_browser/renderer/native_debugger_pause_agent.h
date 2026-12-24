@@ -72,8 +72,8 @@ class NativeDebuggerPauseAgent final : public content::RenderFrameObserver,
   // leaving a page stopped with nothing able to reach it. `generation` is the
   // attachment it belongs to, so a loss reported by a replaced IO agent
   // cannot tear down the one that replaced it. `reason` is the clear reason the
-  // browser gave with the end of the pipe, 0 if it gave none.
-  void OnIoAgentLost(std::uint64_t generation, std::uint32_t reason);
+  // browser gave before the end of the pipe, 0 if it gave none.
+  void OnIoAgentLost(std::uint64_t generation, std::uint8_t reason);
   // The one way a session ends, whatever ended it.
   void DiscardSession(std::uint8_t reason);
   // What the session tells the browser, through this agent's own weak

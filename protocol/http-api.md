@@ -1582,7 +1582,8 @@ done. A deadline of the operation itself is 504, whose `code` and text say
 whether something was done. The two are kept apart because browsers built on
 Chromium, and some HTTP libraries, send a request again by themselves after a
 408, a `POST` too, so an action that answers 408 after it began would be done
-twice. (Up to v0.6.1 both were 408.) Some proxies and libraries repeat 502, 503
+again. (Up to v0.6.1 both were 408. One slow live Wasm call sent by a page in
+Chrome then reached its peer four to six times, once for each open connection.) Some proxies and libraries repeat 502, 503
 and 504 as well: a client must not repeat an action on any of them by itself.
 
 Interrupted command writes, missing/malformed replies, or workspace directory-sync failure after

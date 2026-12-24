@@ -37,6 +37,7 @@ from pathlib import Path
 import random
 import re
 import secrets
+import select
 import shutil
 import signal
 import socketserver
@@ -188,7 +189,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             return self.end_headers()
         if (folder, name) == ("first-recording", "data.json"):
-            numbers = random.Random(int(parse_qs(path.query).get("seed", ["0"])[0]))
+            asked = parse_qs(path.query)
+            if "late" in asked:  # the page is about to stop this one, and closes the connection then
+                select.select([self.connection], [], [], 30)
+                self.close_connection = True
+                return None
+            numbers = random.Random(int(asked.get("seed", ["0"])[0]))
             values = [numbers.randrange(1000) for _ in range(64)]
             return self.send(200, "application/json", json.dumps({"values": values}).encode())
         if (folder, name) == ("first-recording", "bundle.js"):

@@ -14,7 +14,7 @@ if (window.PublicKeyCredential) {
   const about = await PublicKeyCredential.getClientCapabilities?.() ?? {}; note(Object.keys(about).length > 2 ? 1 : 2);
 }
 const stop = new AbortController(), asked = navigator.credentials.get({ mediation: "conditional", signal: stop.signal, publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, allowCredentials: [], userVerification: "preferred", extensions: { prf: { eval: { first: bytes("salt") } } } } });
-setTimeout(() => stop.abort(), 5); await asked.catch((error) => note(error.name.length));
+setTimeout(() => stop.abort(), 5); await asked.catch((error) => note(error.name.length > 5 ? 1 : 2)); // stopped, or refused before that
 await navigator.credentials.create({ publicKey: { rp: { name: "own", id: "not.this.host" }, user: { id: bytes("own"), name: "own", displayName: "Own" }, challenge: bytes("a challenge of our own"), pubKeyCredParams: [{ type: "public-key", alg: -7 }] } }).then(() => note(1), (error) => note(error.name.length));
 note(typeof IdentityCredential === "function" ? 1 : 2);
 // The proof of a request, the way every such client makes it.

@@ -109,6 +109,7 @@ OTHER_ORDER = {"host-inputs-Light-PageCompilesSeveral"}
 def words_of(folder):
     words = []
     chunks = sorted((folder / "streams/1").glob("*.rebr"), key=lambda path: int(path.stem))
+    assert chunks, f"{folder.name} has no words: its test left no recording"
     for number, chunk in enumerate(chunks):
         data = chunk.read_bytes()
         assert data[:8] == b"REBCHNK1" and int(chunk.stem) == number, chunk
@@ -404,14 +405,18 @@ def a_full_stack_of_a_development_build(words):
         assert words[at + 2] >> 32 == 1, words[at + 2]
         words[at + 2] &= (1 << 32) - 1
     # The first one in a call of V8's, where the room says which call it was.
-    return next(at for at in full if words[at + 7] >> 32)
+    first = next((at for at in full if words[at + 7] >> 32), None)
+    assert first is not None, f"none of its {len(full)} full stacks is in a call of V8's"
+    return first
 
 
 def check_older_full_stack(replays, folder):
-    return check_altered(replays, folder, f"{folder.name}, of a development build",
-                         a_full_stack_of_a_development_build, "refused",
-                         lambda answer, at: "in another form than this version reads" in answer["why"]
-                         and answer["word"] == at)
+    if replays.simulated:  # its pages run on two stacks, and the test records none that is full
+        return []
+    return [check_altered(replays, folder, f"{folder.name}, of a development build",
+                          a_full_stack_of_a_development_build, "refused",
+                          lambda answer, at: "in another form than this version reads" in answer["why"]
+                          and answer["word"] == at)]
 
 
 def blob_with(words, start=b"", inside=b""):
@@ -493,7 +498,7 @@ def check_broken(replays, folders, scratch):
                                  other_sources(drop_script), "refused", names_the_build))
     checked.append(check_altered(replays, stack, "the same, of another build", other_sources(lambda words: 0), "matched",
                                  lambda answer, _: answer["why"] == ""))
-    checked.append(check_older_full_stack(replays, folders / "host-inputs-LimitGrowing"))
+    checked += check_older_full_stack(replays, folders / "host-inputs-LimitGrowing")
     page = folders / "host-inputs-Replay-globals"
     for change, verdict, expect in (
             (not_enumerable, "left", after), (other_order, "left", after),
@@ -571,7 +576,7 @@ def check_light_broken(replays, folders):
                 ("another V8", other_version, "refused",
                  lambda answer, _: "was made by V8" in answer["why"])):
             checked.append(check_altered(replays, folder, f"{folder.name}, {name}", change, verdict, expect))
-    checked.append(check_older_full_stack(replays, folders / f"{LIGHT}LimitGrowing"))
+    checked += check_older_full_stack(replays, folders / f"{LIGHT}LimitGrowing")
     # The recorder that wrote version 2 did not say which arrays were frozen, and
     # no step is compared that would show it.
     folder = next(iter(sorted(folders.glob(f"{LIGHT}objects-*"))))

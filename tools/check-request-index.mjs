@@ -72,7 +72,7 @@ const lost = shownRows.find(row => row.endLost);
 assert(lost && lost.status === 'incomplete' && view.trafficStatusCell(lost).text === 'End lost');
 const raced = shownRows.find(row => row.raceNetwork);
 assert(raced && raced.status === 'failed' && raced.fromServiceWorker && view.trafficStatusCell(raced).text === 'Failed');
-assert.equal(shownRows.filter(row => row.endLost || row.raceNetwork).length, 3);
+assert.equal(shownRows.filter(row => row.endLost || row.raceNetwork).length, 4);
 // A request the renderer refused says why, in both models, and never reads as
 // one the network failed.
 const refusals = shownRows.filter(row => row.blockedReason);
@@ -82,16 +82,24 @@ for (const row of refusals) {
   assert.match(view.trafficStatusCell(row).title, row.socket ? /^Refused in the page: .+\. The browser was never asked\.$/
     : /^Blocked before it was sent: .+\. It never reached the network\.$/);
 }
-// A redirect that nothing followed is the answer of the request that got it.
+// A redirect that nothing followed is the answer of the request that got it,
+// a service worker's as well as a server's.
 const unfollowed = shownRows.filter(row => row.unfollowedRedirect);
-assert.deepEqual(unfollowed.map(row => [row.method, view.trafficStatusCell(row).text, view.trafficStatusCell(row).title]), [
+const byWorker = unfollowed.filter(row => row.fromServiceWorker);
+assert.deepEqual(byWorker.map(row => view.trafficStatusCell(row).title), [
+  ...Array(3).fill('HTTP 302; its redirect was not followed.'),
+  'HTTP 302; its redirect was refused: there were too many redirects · net::ERR_TOO_MANY_REDIRECTS (-310).',
+  'HTTP 302; its redirect was not followed.']);
+assert.deepEqual(unfollowed.filter(row => !row.fromServiceWorker).map(row => [row.method, view.trafficStatusCell(row).text, view.trafficStatusCell(row).title]), [
   ['POST', '302', 'HTTP 302; its redirect to http://b.test/end was not followed.'],
   ['GET', '301', 'HTTP 301; its redirect to http://b.test/third was not followed.'],
   ['GET', '302', 'HTTP 302; Shields blocked its redirect to http://b.test/tracker.js.'],
-  ['GET', '303', 'HTTP 303; its redirect to settings was refused: the redirect was not safe · net::ERR_UNSAFE_REDIRECT (-311).'],
+  ['GET', '303', 'HTTP 303; its redirect to chrome://settings was refused: the redirect was not safe · net::ERR_UNSAFE_REDIRECT (-311).'],
   ['GET', '307', 'HTTP 307; its redirect was refused: there were too many redirects · net::ERR_TOO_MANY_REDIRECTS (-310).'],
   ['GET', '302', 'HTTP 302; its redirect to http://b.test/over was not followed.'],
-  ['GET', '302', 'HTTP 302; its redirect to http://b.test/kept was not followed.']]);
+  ['GET', '302', 'HTTP 302; its redirect to http://b.test/kept was not followed.'],
+  ['GET', '302', 'HTTP 302; its redirect to myapp:open?a=1 was not followed.'],
+  ['GET', '302', 'HTTP 302; its redirect to unknown:open?a=1 was not followed.']]);
 // What the index says was lost of a row reads in the words of the interface.
 const lossy = shownRows.filter(row => row.headersLost.length);
 assert(lossy.length >= 2, 'the golden holds rows that lost headers');
@@ -135,9 +143,21 @@ assert(archiveCell && archiveCell.text === 'Finished' && archiveCell.title.start
 const cases = new Set(golden.rows.map(row => row.response_body.case));
 for (const kind of ['captured', 'not_modified', 'malformed', 'redirected', 'cancelled_before_response', 'service_worker',
   'memory_cache', 'failed_before_response', 'renderer_answered', 'pending', 'end_lost', 'no_record', 'partial',
-  'captured_truncated', 'aborted', 'cancelled', 'empty', 'no_response', 'not_captured_session_budget', 'preflight', 'blocked_by_orb', 'websocket', 'unobserved']) {
+  'captured_truncated', 'aborted', 'cancelled', 'empty', 'no_response', 'not_captured_session_budget', 'source_artifact', 'preflight', 'blocked_by_orb', 'websocket', 'unobserved']) {
   assert(cases.has(kind), `the fixture has a ${kind} row`);
 }
+// The browser says which answers it keeps as a script or a module; both models
+// ask for the same types.
+const quoted = (file, start, end) => {
+  const source = fs.readFileSync(new URL(file, root), 'utf8'), from = source.indexOf(start);
+  assert(from >= 0, `${file} has ${start}`);
+  return [...source.slice(from, source.indexOf(end, from)).matchAll(/["']((?:application|text)\/[^"']+)["']/g)].map(match => match[1]).sort();
+};
+const keptTypes = quoted('browser/integration/brave/overlay/components/reverse_engineering_browser/browser/native_artifact_capture_sink.cc',
+  'bool IsJavaScriptMimeType', 'return NativeArtifactKind::kUnknown;');
+assert(keptTypes.length > 10 && keptTypes.includes('application/wasm'));
+assert.deepEqual(quoted('apps/research-ui/traffic_response.js', 'const TRAFFIC_SOURCE_TYPES', ']);'), keptTypes, 'Traffic keeps to the browser\'s types');
+assert.deepEqual(quoted('apps/origin-trace-backend/src/request_index/records.rs', 'fn source_mime', '\n}'), keptTypes, 'the index keeps to the browser\'s types');
 const named = golden.rows.find(row => row.memory_cache_source);
 assert(named && named.memory_cache_source.found && named.memory_cache_source.response_body.case === 'captured' &&
   named.memory_cache_source.response_body.artifact_id === '78' && named.memory_cache_source.response_body.partial_index === 0,

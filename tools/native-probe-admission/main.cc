@@ -2952,6 +2952,7 @@ int main(int argc, char** argv) {
   Run<&TheHeldWordIsOfItsOwnStream>();
   Run<&TheHeldWordOfAnOvertakenThread>();
   Run<&TheHeldWordOfManyThreads>();
+  Run<&TheHeldWordOfOneReasonOfManyThreads>();
   Run<&HeldReasonsOfAnEndedThreadAreWritten>();
   Run<&HeldReasonsFollowTheNextRecord>();
   Run<&HeldReasonsThatAreBeingWritten>();

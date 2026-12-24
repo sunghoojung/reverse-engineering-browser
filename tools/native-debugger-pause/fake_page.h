@@ -42,6 +42,10 @@ struct Frame {
   content::RenderFrameHost host;
   // Blink names no frame for script of a document that its frame has replaced.
   bool shows_script = true;
+  // The document has run its unload steps, which it does once.
+  bool said_goodbye = false;
+  // What a listener of the document does in them.
+  std::function<void()> on_goodbye;
 };
 
 // Every member but the constructor runs on the test's one main thread.
@@ -69,6 +73,14 @@ class Page {
   // A message of V8's own, a breakpoint that bound for instance.
   void Tell(std::string_view method, std::string_view params);
 
+  // The unload steps of one document: `pagehide`, `visibilitychange`, `unload`.
+  // Blink runs no listener of a stopped page, and what one sends after the
+  // browser's half of its frame has gone reaches nobody.
+  void SayGoodbye(Frame& frame);
+  // What scripts of the page did, in order: "task 100" for the rest of a task
+  // that was stopped in document 100, "goodbye 100" for its unload steps.
+  std::vector<std::string> did;
+
   // The frame's document is replaced and the frame stays.
   void CommitInPlace(Frame& frame, std::uint64_t console_id);
   // The renderer's half of a reload, a process swap, a removed frame or a
@@ -84,9 +96,12 @@ class Page {
   void Close();
   // Kept for the back button.
   void StoreForBack(Frame& frame);
-  // The renderer process ends with nothing of it run. The browser hears of it
-  // for each frame, which stays the one its tab shows, and by the pipes.
+  // The renderer process crashes, with nothing of it run. The browser hears of
+  // it by the pipes and for each frame. The top one stays the one its tab shows,
+  // and its children leave the tree like removed ones.
   void Kill();
+  // The browser ends the process, for a tab it is about to delete.
+  void EndProcess();
 
   struct Call {
     std::string method;

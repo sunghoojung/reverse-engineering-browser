@@ -40,7 +40,7 @@ namespace {
 constexpr int kResourceType = 6;
 
 std::uint64_t NextRequestId() {
-  // Never reset, so a relay that outlives its session joins no later one.
+  // Never reset, so a connection that outlives its session joins no later one.
   static std::uint64_t next = kNativeWebSocketRequestIdBase;
   return next++;
 }
@@ -139,7 +139,7 @@ mojo::PendingRemote<network::mojom::WebSocketObserver> ObserveAttempt(
     return {};
   }
   NativeNetworkCaptureSink::Get().AssignNetworkHeadersId(identity.request_id, request);
-  return RelayNativeWebSocket(identity.request_id, std::move(request.devtools_request_id), client);
+  return FollowNativeWebSocket(identity.request_id, std::move(request.devtools_request_id), client);
 }
 
 void NoteUnrecordedConnection(content::BrowserContext* const context,

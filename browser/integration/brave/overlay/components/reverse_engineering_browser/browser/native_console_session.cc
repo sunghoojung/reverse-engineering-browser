@@ -605,7 +605,7 @@ class Session final {
     }
     if (request.operation == NativeConsoleOperation::kEvaluate ||
         (operation && *operation == "evaluate"))
-      last_evaluation_ = request.request_id;
+      last_evaluation_.HandedOver(request.request_id, turn);
     std::optional<WatchCommand> watch;
     if (operation && *operation == "watch") {
       const auto* rules = command->FindDict("rules");
@@ -617,22 +617,22 @@ class Session final {
     auto callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
         base::BindOnce(
             [](Session* session, std::optional<WatchCommand> watched,
-               content::WeakDocumentPtr document, std::shared_ptr<Turn> turn,
+               content::WeakDocumentPtr document, std::shared_ptr<Turn> its_turn,
                std::shared_ptr<Reply> result, std::uint16_t status, std::uint16_t type,
                const std::string& text) {
               // A renderer that went away took its documents with it, and with
               // them a command that still waited.
               if (status == static_cast<std::uint16_t>(NativeConsoleStatus::kDisconnected) &&
-                  turn->Withdraw()) {
+                  its_turn->Withdraw()) {
                 result->Fail(NativeConsoleStatus::kStaleTarget, kGoneBeforeItBegan);
                 return;
               }
               // The owner has its answer. Rules armed after it are kept for no
               // later document: nobody was told that they are.
-              if (result->finished() || turn->withdrawn())
+              if (result->finished() || its_turn->withdrawn())
                 return;
               if (!document.AsRenderFrameHostIfValid()) {
-                DocumentGone(*turn, *result);
+                DocumentGone(*its_turn, *result);
                 return;
               }
               // Target listings and document-start results are produced by the
@@ -910,7 +910,7 @@ class Session final {
       Activity event{.event_id = next_activity_++,
                      .document_id = target.id,
                      .resource_id = info.request_id,
-                     .after_request_id = last_evaluation_,
+                     .after_request_id = last_evaluation_.request_id(),
                      .origin = std::move(origin),
                      .method = info.method,
                      .status = info.http_status_code,
@@ -936,7 +936,7 @@ class Session final {
   std::deque<Activity> activity_;
   std::size_t activity_bytes_ = 0;
   std::uint64_t next_activity_ = 1;
-  std::uint64_t last_evaluation_ = 0;
+  NativeConsoleLastEvaluation last_evaluation_;
   unsigned activity_drops_ = 0;
 
   // Metadata and weak document references only; no V8 objects are retained.

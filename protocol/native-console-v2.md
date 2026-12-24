@@ -91,9 +91,20 @@ page overrides. Source locations link to corresponding URLs in the current
 read-only evidence workspace; absent source is reported. Disposable Console and captured Sources are separate contexts. Live Console is
 bound only to its explicitly selected captured document; source links are not ownership.
 
-Top-level await uses native V8 REPL semantics. Promise settlement is polled
-until the promise settles or the researcher stops waiting. Stop waiting
-releases the handle without rolling back effects or canceling page work.
+Top-level await uses native V8 REPL semantics. A command that waits in one is
+answered at once with a promise whose `top_level_await` is true: it stands for
+the command, not for a value that the command returned. `await` with its handle
+answers `pending` until it has the command's own result, which is `ok` or
+`rejected`. The browser before #799 leaves the mark out.
+
+The Console panel asks by itself after such a command, five times a second at
+first and once a second after ten seconds, until its result takes the place of
+the promise. It goes on when the row is scrolled out of view or the panel is
+closed. It ends with **Stop waiting**, with Stop while a busy page holds the
+question up, and when the row is cleared, the listing is refreshed, another
+document is selected or the session ends. A promise that a command returned,
+such as `fetch(url)`, is only asked after once **Await** is pressed. Stop
+waiting releases the handle without rolling back effects or canceling page work.
 Commands appear immediately, followed by page messages and the return value.
 Page logs/errors are delivered independently of evaluation results. For
 `console.log("hello")`, the message is `hello` and the result is `undefined`.
@@ -125,18 +136,23 @@ The browser collects resource-completion metadata only for documents in its
 bound profile and current native target listing. Experiment activity opens an isolated
 Traffic view, retaining prior delivered metadata for that session/document.
 Each record has an event ID, document ID, browser resource ID, completion time,
-origin, method, HTTP status, network error, cache state and last evaluation
-request ID. Paths, query strings, headers and bodies are excluded. Observation
-order is not a causal claim. The browser keeps every completion of a current
-target until it is read, with no count limit. One `traffic` reply carries the
-oldest that fit the 64 KiB runtime response and `more: true` while some
-remain; Experiment activity reads on until none remain, up to 64 replies per
-read, and says when more wait. Completed resources before the initial listing
-and of other documents are not reconstructed or replayed. Only a listing that
-can no longer name a document discards its unread records: a refresh without
-the live binding renumbers every target, and a document that left the listing
-is gone. Each discarded record increments the visible drop count. The view
-never merges these ephemeral records into baseline evidence.
+origin, method, HTTP status, network error, cache state and, as
+`after_request_id`, the request ID of the last evaluation that a page had begun
+with. An evaluation counts from when its page begins with it: one that waits for
+a busy page, was stopped there, was refused or met a document that had gone is
+not named. The one before it stays the last then, and `0` says that there was
+none. A browser before #799 named an evaluation as soon as it was sent. Paths,
+query strings, headers and bodies are excluded. Observation order is not a
+causal claim. The browser keeps every completion of a current target until it is
+read, with no count limit. One `traffic` reply carries the oldest that fit the
+64 KiB runtime response and `more: true` while some remain; Experiment activity
+reads on until none remain, up to 64 replies per read, and says when more wait.
+Completed resources before the initial listing and of other documents are not
+reconstructed or replayed. Only a listing that can no longer name a document
+discards its unread records: a refresh without the live binding renumbers every
+target, and a document that left the listing is gone. Each discarded record
+increments the visible drop count. The view never merges these ephemeral records
+into baseline evidence.
 
 ## Ownership and bounds
 
@@ -333,8 +349,9 @@ evaluation path with side effects denied and without REPL mode; a failed lexical
 lookup stops completion. The bridge also exposes the existing lexical
 enumeration without importing V8's internal check macros into Chromium code. The
 engine's REPL promise wrapper is unwrapped using its private handle provenance:
-synchronous commands show their actual result, and pending top-level await
-commands expose that result after settlement. Page-supplied promises retain
+synchronous commands show their actual result, and a command that is still at
+its top-level await is marked `top_level_await` and exposes that result after
+settlement. Page-supplied promises retain
 normal promise identity and are never treated as engine wrappers. Pending REPL
 handles cannot be stored in the page; await the result before storing it.
 

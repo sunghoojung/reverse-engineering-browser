@@ -2,7 +2,7 @@
 //! Traffic parity golden `make request-index-check` runs.
 use super::*;
 use crate::app::Query;
-use body_fixtures::response_bodies;
+use body_fixtures::{response_bodies, without_record};
 use fixtures::{fixture, names, push_stack_rows, renderer_answered, sockets};
 use std::{fs, io::Write};
 
@@ -104,11 +104,13 @@ fn request_index_ui_parity_golden() {
     push_stack_rows(&mut store);
     renderer_answered(&mut store);
     response_bodies(&mut store);
+    without_record(&mut store);
     stopped::stopped(&mut store);
     stopped::saved(&mut store);
     stopped::left_in_place(&mut store);
     preflights::preflights(&mut store);
     worker_answers::worker_answers(&mut store);
+    worker_answers::worker_redirects(&mut store);
     starters::starters(&mut store);
     blocked::blocked(&mut store);
     blocked::refused(&mut store);

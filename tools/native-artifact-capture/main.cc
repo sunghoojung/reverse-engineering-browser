@@ -30,7 +30,6 @@
 #include "brave/components/reverse_engineering_browser/browser/native_probe_host.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
 #include "brave/components/reverse_engineering_browser/browser/native_websocket_capture.h"
-#include "brave/components/reverse_engineering_browser/browser/native_websocket_pump.h"
 #include "brave/components/reverse_engineering_browser/browser/native_websocket_relay.h"
 #include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
 #include "brave/components/reverse_engineering_browser/common/native_ending_wait.h"
@@ -63,7 +62,7 @@ static_assert(sizeof(reb::NativeArtifactStreamFrame) == sizeof(reb::ArtifactStre
               offsetof(reb::NativeArtifactStreamFrame, expected_sha256) ==
                   offsetof(reb::ArtifactStreamFrame, expected_sha256));
 
-// The factory of the page the relay test opens its connections in
+// The factory of the page the WebSocket tests open its connections in
 // (browser/native_factory_scope.cc, which needs the browser's tab registry).
 reb::NativeFactoryScope reb::NativeFactoryScopeOf(content::BrowserContext*,
                                                   content::RenderFrameHost*,
@@ -524,13 +523,13 @@ void Lifecycle(reb::ArtifactReceiver& receiver) {
 #include "cut_sources_test.h"
 #include "service_worker_answers_test.h"
 #include "websocket_fixture.h"
-#include "websocket_pump_test.h"
-#include "websocket_relay_test.h"
+#include "websocket_harness.h"
 
+#include "websocket_connection_test.h"
 #include "websocket_network_model.h"
 
 #include "websocket_equal_test.h"
-#include "websocket_relay_random_test.h"
+#include "websocket_random_test.h"
 }  // namespace
 
 void NativeWasmExecutionOutcomes(reb::ArtifactReceiver& receiver) {
@@ -710,10 +709,9 @@ int main(int argc, char** argv) {
     RequestBodyPolicy(output);
     ResponseBodyLimits(receiver, output);
     WebSockets(output);
-    WebSocketPump();
-    WebSocketRelay();
+    WebSocketConnections();
     WebSocketEqual();
-    WebSocketRelayRandom();
+    WebSocketConnectionsRandom();
     event_wire.flush();
     artifact_wire.flush();
     ack_wire.flush();

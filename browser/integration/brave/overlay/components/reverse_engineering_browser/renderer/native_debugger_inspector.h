@@ -36,6 +36,9 @@ class NativeDebuggerInspector final : public blink::WebNativeDebugger::Client {
     // one for this listener. V8 asks before it stops, and at every call while a
     // pause or a step waits, so this reads the identity of a frame and no more.
     [[nodiscard]] virtual bool AcceptsPauseIn(const blink::WebLocalFrame* frame) const = 0;
+    // The document of `leaving` is about to say its goodbyes, and Blink runs none
+    // of them in a stopped page.
+    virtual void WillUnload(const blink::WebLocalFrame* leaving) = 0;
 
    protected:
     virtual ~Listener() = default;
@@ -84,6 +87,7 @@ class NativeDebuggerInspector final : public blink::WebNativeDebugger::Client {
   // blink::WebNativeDebugger::Client:
   void OnInspectorMessage(std::string_view message) override;
   bool AcceptsPauseIn(const blink::WebLocalFrame* frame) override;
+  void WillUnload(const blink::WebLocalFrame* leaving) override;
 
   void Dispatch(int id, std::string_view method, base::DictValue params);
 

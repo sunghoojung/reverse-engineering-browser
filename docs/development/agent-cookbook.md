@@ -1507,7 +1507,8 @@ can be there in part (`complete` false, `missing` null). For what came since, ca
 again with the last `resume_offset` as `offset`: it stands before the first
 message that was not whole, so that one comes once more, now whole. Keep one
 answer for each `direction` and `number`. `resume_offset` is null when the
-connection has ended.
+connection has ended. A message whose end never came then says
+`missing: unfinished`.
 
 Sizes, times and directions read at every level. What a message held, its text
 search (`q`) and close reasons need Full access; `get_websocket_message` and

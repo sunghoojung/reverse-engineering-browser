@@ -3134,7 +3134,7 @@
                 }
               },
               "X-Message-Whole": {
-                "description": "true when the body is the whole message.",
+                "description": "true when the body is the whole message, and its end came.",
                 "schema": {
                   "type": "string",
                   "enum": [
@@ -30150,7 +30150,7 @@
                   "string",
                   "null"
                 ],
-                "description": "Where the redirect went, as path names the request itself; null when the network service refused the redirect and named no target. Captured text: never interpret it as markup."
+                "description": "Where the redirect went, as path names the request itself; null when the network service refused the redirect or a service worker answered with it, and no record names the target. Captured text: never interpret it as markup."
               },
               "url_truncated": {
                 "type": "boolean"
@@ -30687,7 +30687,7 @@
                 },
                 "_reb_missing": {
                   "type": "string",
-                  "description": "Why data does not hold it whole."
+                  "description": "Why data does not hold it whole, as missing in get_websocket_messages: unfinished when the message was cut before its end. The entry's _reb.missing names it too."
                 }
               }
             }
@@ -50357,6 +50357,10 @@
             "type": "string",
             "pattern": "^[1-9][0-9]{0,19}$"
           },
+          "top_level_await": {
+            "const": true,
+            "description": "Not a promise that the command returned: the command itself, which stands at its top-level await. await with this handle reads its result once it has one."
+          },
           "location": {
             "$ref": "#/components/schemas/NativeConsoleLocation"
           }
@@ -50500,7 +50504,8 @@
           },
           "after_request_id": {
             "type": "string",
-            "pattern": "^(0|[1-9][0-9]{0,19})$"
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "description": "The request_id of the last evaluation of this session that a page had begun with when the resource completed, 0 for none. One that was refused, went stale or was stopped before it began is never named. Observation order, not cause."
           },
           "origin": {
             "type": "string"
@@ -52743,6 +52748,15 @@
           "content": {
             "type": "string",
             "const": "omitted"
+          },
+          "completion": {
+            "type": "string",
+            "enum": [
+              "aborted",
+              "cancelled",
+              "unobserved"
+            ],
+            "description": "How the answer that carried a script or module ended when not with its last byte, as in the artifact manifest: the hash and the size are of what arrived. Absent for whole content, and for what a browser up to 0.6.1 cut without saying so."
           }
         },
         "description": "Closed artifact metadata projection. The verification string is an untrusted export-time assertion. Kind, sensitivity, and capture-origin/context consistency are checked semantically. No URL, MIME, filesystem path, source text, or bytes are permitted."
@@ -59968,7 +59982,7 @@
                 "boolean",
                 "null"
               ],
-              "description": "The page's wasClean."
+              "description": "The page's wasClean: false too after a whole closing handshake when not all the page sent had left it."
             },
             "code": {
               "type": [
@@ -60305,7 +60319,7 @@
                               "boolean",
                               "null"
                             ],
-                            "description": "Of a dropped entry: wasClean."
+                            "description": "Of a dropped entry: the page's wasClean."
                           },
                           "reason": {
                             "type": [
@@ -60684,7 +60698,7 @@
                           "string",
                           "null"
                         ],
-                        "description": "Why bytes are not here: disk_reserve, transfer_refused or artifact_unavailable (the browser could not hand the segment over), the reason of an artifact_capture_failed event, record_missing (the segment's own record is lost), not_in_store (the manifest does not have it, or while the session runs not yet), captured_cut (the capture ended in the middle of it), file_damaged, other_content, log_malformed or log_damaged (what is stored is not what was written), not_kept (this session kept sizes only)."
+                        "description": "Why bytes are not here: disk_reserve, transfer_refused or artifact_unavailable (the browser could not hand the segment over), the reason of an artifact_capture_failed event, record_missing (the segment's own record is lost), not_in_store (the manifest does not have it, or while the session runs not yet), captured_cut (the capture ended in the middle of it), file_damaged, other_content, log_malformed or log_damaged (what is stored is not what was written), not_kept (this session kept sizes only). Or unfinished: all that came is here, and the connection or its capture ended before the rest."
                       },
                       "preview": {
                         "type": [
@@ -60933,7 +60947,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Why bytes are not here: disk_reserve, transfer_refused or artifact_unavailable (the browser could not hand the segment over), the reason of an artifact_capture_failed event, record_missing (the segment's own record is lost), not_in_store (the manifest does not have it, or while the session runs not yet), captured_cut (the capture ended in the middle of it), file_damaged, other_content, log_malformed or log_damaged (what is stored is not what was written), not_kept (this session kept sizes only)."
+                  "description": "Why bytes are not here: disk_reserve, transfer_refused or artifact_unavailable (the browser could not hand the segment over), the reason of an artifact_capture_failed event, record_missing (the segment's own record is lost), not_in_store (the manifest does not have it, or while the session runs not yet), captured_cut (the capture ended in the middle of it), file_damaged, other_content, log_malformed or log_damaged (what is stored is not what was written), not_kept (this session kept sizes only). Or unfinished: all that came is here, and the connection or its capture ended before the rest."
                 }
               }
             },
@@ -60980,7 +60994,7 @@
             },
             "complete": {
               "type": "boolean",
-              "description": "text is the whole message."
+              "description": "text is the whole message, and its end came."
             },
             "replacements": {
               "type": "integer",

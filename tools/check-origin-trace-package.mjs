@@ -86,6 +86,12 @@ export async function checkPackageContract() {
   assert(coordinator.includes('resourcesURL.appendingPathComponent("run-live-session.sh")'));
   // The launcher's parts ship beside it in Resources, where it sources them.
   assert(build.includes('cp "${repo_root}/scripts/live-session/"*.sh "${resources_path}/live-session/"'));
+  // The backend starts a replay only through its launcher, which it looks for in
+  // Resources; the app says beside which browser the replay program is.
+  assert(build.includes('cp "${repo_root}/tools/replay-recording.py" "${resources_path}/replay-recording.py"'));
+  const replays = await readFile(join(root, 'apps/origin-trace-backend/src/vm_replay/launch.rs'), 'utf8');
+  assert(replays.includes('["", "../Resources"]') && replays.includes('const LAUNCHER: &str = "replay-recording.py"'));
+  assert(native.includes('arguments += ["--replay-browser", browser.path]'));
   // A complete recording session starts the recorder and verifies with the
   // bundle's own copies, from the start panel and from start_live_session.
   const kit = await readFile(join(root, 'apps/origin-trace-backend/src/session_launch/kit.rs'), 'utf8');
@@ -370,6 +376,8 @@ async function main() {
       ...launcherParts.map(part => [`live-session/${part}`, `scripts/live-session/${part}`])]) {
       assert.deepEqual(await readFile(join(resources, packaged)), await readFile(join(root, source)), packaged);
     }
+    await access(join(resources, 'replay-recording.py'), constants.X_OK);
+    assert.deepEqual(await readFile(join(resources, 'replay-recording.py')), await readFile(join(root, 'tools/replay-recording.py')));
     execFileSync('codesign', ['--verify', '--deep', '--strict', app], {cwd: temporary, stdio: 'pipe'});
     // The recorder and verifier are this build's, sealed into the signature.
     for (const [, built, packaged] of PACKAGED_RECORDING_HELPERS) {

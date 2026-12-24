@@ -35,8 +35,8 @@ use live::{
 };
 use process::OwnedProcess;
 use refusals::{
-    BROWSER_MISSING, HELPER_MISSING, SESSION_CHANGED, already_open, not_selected, stale_document,
-    stale_message,
+    BROWSER_MISSING, HELPER_MISSING, SESSION_CHANGED, already_open, not_selected, stale_answer,
+    stale_document,
 };
 use running::RunningSlot;
 use serde_json::{Value, json};
@@ -51,7 +51,7 @@ use std::{
     time::Duration,
 };
 use tokio::{process::Command, sync::Mutex};
-use wire::{RECORD_LIMIT, timed_out};
+use wire::{RECORD_LIMIT, never_began, timed_out};
 
 // Chromium refuses a URL longer than this (url::kMaxURLChars), so a Console
 // URL can be any URL the browser can open.
@@ -524,10 +524,14 @@ impl Inner {
         {
             session.live_target = None;
             session.stale_target = Some(target);
-            value["text"] = json!(stale_message(target));
+            let said = value["text"].as_str().unwrap_or_default();
+            value["text"] = json!(stale_answer(target, said));
         }
         let watch = request["command"]["operation"].as_str();
-        if operation == 3 && matches!(watch, Some("watch" | "unwatch")) {
+        if result.as_ref().is_ok_and(never_began) {
+            // Neither the page nor the browser did anything, so what was armed
+            // and kept still is, and a Console Stop still has to disarm it.
+        } else if operation == 3 && matches!(watch, Some("watch" | "unwatch")) {
             // A refused watch leaves nothing armed (renderer/native_console_runtime.cc).
             let confirmed = result
                 .as_ref()
@@ -535,8 +539,8 @@ impl Inner {
                 .filter(|value| watch == Some("watch") && value["runtime"]["status"] == "ok");
             session.watch = confirmed.map(|_| (target, request["command"]["rules"].clone()));
             // The browser replaces or clears its kept scope on every confirmed
-            // watch and forgets it on any unwatch it receives; a refused watch
-            // leaves it as it was.
+            // watch and forgets it with any other answer to an unwatch; a
+            // refused watch leaves it as it was.
             if watch == Some("unwatch") && result.is_ok() {
                 session.kept = None;
             } else if let Some(value) = confirmed {

@@ -101,8 +101,13 @@ const request = (body, extra = {}) => ({id: `r${nextId}`, origin: 'live', type: 
 const capture = api.trafficResponseCapture;
 const ended = {rank: 5, events: [{}]};
 for (const [input, expected] of [
-  [{responseStarted: {}, type: 'xhr', events: [{}]}, 'no_record'], [{responseStarted: {}, type: 'js', events: [{}]}, 'source_artifact'],
-  [{responseStarted: {}, type: 'js', initiator: 'preflight', events: [{}]}, 'preflight'],
+  [{responseStarted: {}, type: 'xhr', events: [{}]}, 'no_record'], [{responseStarted: {}, scriptRequest: true, type: 'js', events: [{}]}, 'source_artifact'],
+  // What a loader read with fetch is kept as a script too; a type alone, or what Shields answered itself, is not.
+  [{responseStarted: {}, type: 'xhr', mimeType: 'text/javascript', events: [{}]}, 'source_artifact'],
+  [{responseStarted: {}, type: 'xhr', mimeType: 'application/wasm', events: [{}]}, 'source_artifact'],
+  [{responseStarted: {}, type: 'js', mimeType: 'text/plain', events: [{}]}, 'no_record'],
+  [{responseStarted: {}, scriptRequest: true, type: 'js', mimeType: 'text/javascript', shields: 'replaced', events: [{}]}, 'no_record'],
+  [{responseStarted: {}, scriptRequest: true, type: 'js', initiator: 'preflight', events: [{}]}, 'preflight'],
   [{memoryCache: true, ...ended}, 'memory_cache'], [{fromServiceWorker: true, ...ended}, 'service_worker'],
   [{fromServiceWorker: true, rank: 3, events: [{}]}, 'pending'], [{redirected: true, ...ended}, 'redirected'],
   // A redirect followed by a failure, a cancel, an ended observation or no end yet is that.
@@ -110,6 +115,8 @@ for (const [input, expected] of [
   [{redirected: true, failed: true, errorCode: -3, ...ended}, 'cancelled_before_response'],
   // One that was not followed is the answer the request got, whatever ended it.
   [{redirected: true, unfollowedRedirect: {path: 'b.test/', urlTruncated: false}, failed: true, errorCode: -20, ...ended}, 'redirected'],
+  // A service worker's redirect is recorded as its answer, with no body record in a session without contents.
+  [{fromServiceWorker: true, responseStarted: {}, mimeType: 'text/javascript', unfollowedRedirect: {path: null, urlTruncated: false}, errorCode: -3, ...ended}, 'redirected'],
   [{redirected: true, interrupted: true, ...ended}, 'interrupted'], [{redirected: true, rank: 3, events: [{}]}, 'pending'],
   [{failed: true, errorCode: -105, ...ended}, 'failed_before_response'], [{failed: true, errorCode: -3, ...ended}, 'cancelled_before_response'],
   [{failed: true, fromServiceWorker: true, errorCode: -2, ...ended}, 'failed_before_response'],
@@ -125,6 +132,7 @@ for (const [input, expected] of [
 }
 for (const [input, pattern] of [
   [{memoryCache: true, ...ended}, /^Reused from the memory cache: .*no request was made/],
+  [{responseStarted: {}, shields: 'replaced', ...ended}, /^Shields answered this request itself/],
   [{memoryCache: true, staticData: true, ...ended}, /data: URL or MHTML archive resource itself/],
   [{fromServiceWorker: true, ...ended}, /^Served by a service worker, and its answer was not recorded/],
   [{failed: true, fromServiceWorker: true, errorCode: -2, ...ended}, /service worker ended this request without a response \(net error -2\)/],
@@ -135,6 +143,8 @@ for (const [input, pattern] of [
   [{redirected: true, failed: true, errorCode: -105, ...ended}, /^Failed before any response/],
   [{redirected: true, unfollowedRedirect: {path: 'https://b.test/<b>', urlTruncated: true}, errorCode: -3, ...ended},
     /^The server answered with a redirect, and its redirect to https:\/\/b\.test\/<b>… was not followed\. Chromium discards redirect bodies\.$/],
+  [{fromServiceWorker: true, unfollowedRedirect: {path: null, urlTruncated: false}, errorCode: -3, ...ended},
+    /^The service worker answered with a redirect, and its redirect was not followed\. Chromium discards redirect bodies\.$/],
   [{interrupted: true, ...ended}, /^Observation ended before any response/],
   [{endLost: true, rank: 1, events: [{}]}, /reused the slot that held its start/],
   [{rank: 1, events: [{}]}, /^No response yet/],
@@ -144,7 +154,7 @@ for (const [input, pattern] of [
 }
 assert.match(capture({responseStarted: {}, type: 'xhr', events: [{}]}, false), /only in content capture sessions/);
 assert.match(capture({responseStarted: {}, type: 'xhr', events: [{}]}, true), /No response body record/);
-assert.match(capture({responseStarted: {}, type: 'js', events: [{}]}, true), /Scripts and Wasm are retained as source artifacts/);
+assert.match(capture({responseStarted: {}, type: 'xhr', mimeType: 'text/javascript', events: [{}]}, true), /Scripts and Wasm are retained as source artifacts/);
 assert.match(capture({responseBody: {malformed: true}}, true), /malformed/);
 // A partial body says how much had arrived, when, and whether it was sealed at the limit.
 assert.match(capture({responseStarted: {monotonicTimeNs: '1000000000'}, responseBody: record(null,

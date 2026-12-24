@@ -594,6 +594,73 @@ async fn a_service_workers_answer_is_the_response_of_its_har_entry() {
     }
 }
 
+/// A redirect a service worker answered with and the page did not follow is the
+/// entry's response, and its `location` header the only record of where it went.
+#[tokio::test]
+async fn a_redirect_of_a_service_worker_names_where_it_went() {
+    let mut store = Store::default();
+    let page = |extra: Value| {
+        let mut value = json!({"process_id": 9});
+        for (key, field) in extra.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        value
+    };
+    let start = store.event(
+        44,
+        "request_initiated",
+        0,
+        b"GET example.test",
+        page(json!({})),
+    );
+    let mut target = vec![0u8; 128];
+    (target[0], target[2], target[8]) = (2, 128, 2);
+    target[4..8].copy_from_slice(&5u32.to_le_bytes());
+    target[12..17].copy_from_slice(b"/sent");
+    store.event(44, "request_target", start, &target, page(json!({})));
+    let id = (1 << 52) + (1 << 51) + 4;
+    let link = |extra: Value| {
+        let mut link = json!({"initiator_process_id": 9, "initiator_request_id": 44});
+        for (key, field) in extra.as_object().unwrap() {
+            link[key] = field.clone();
+        }
+        link
+    };
+    let head = link(json!({"status_code": 302, "flags": 4}));
+    let response = store.event(id, "response_started", 0, b"", head);
+    let block = b"Location: /to?a=1\r\n";
+    let mut headers = vec![0u8; 128];
+    (headers[0], headers[2], headers[4], headers[5]) = (2, 128, 1, 1);
+    headers[8] = 1;
+    headers[12] = block.len() as u8;
+    headers[20..22].copy_from_slice(&302u16.to_le_bytes());
+    headers[48..80].copy_from_slice(&Sha256::digest(block));
+    let creator = store.next();
+    let artifact = store.artifact("response_headers", "network_request", creator, block);
+    let set = link(json!({"artifact_id": artifact}));
+    store.event(id, "response_headers", response, &headers, set);
+    let mut out = vec![0u8; 128];
+    (out[0], out[2], out[4]) = (3, 128, 8);
+    store.event(id, "response_body", response, &out, link(json!({})));
+    let set = json!({"status_code": 302, "flags": 4, "error_code": -3});
+    let ended = b"failed; redirect_not_followed";
+    store.event(44, "request_failed", start, ended, page(set));
+
+    let server = Server::start().await;
+    store.write(&server);
+    let log = archive(&server, "").await;
+    let entry = &log["entries"][0];
+    assert_eq!(entry["request"]["url"], "https://example.test/sent");
+    let response = &entry["response"];
+    assert_eq!(response["status"], 302, "{entry}");
+    assert_eq!(response["redirectURL"], "https://example.test/to?a=1");
+    assert_eq!(entry["_reb"]["redirect_not_followed"], true);
+    assert_eq!(entry["_reb"]["response_body"], "redirected");
+    assert_eq!(entry["_reb"]["from_service_worker"], true);
+    assert_eq!(reasons(entry, "response_body"), Vec::<String>::new());
+    assert_eq!(log["entries"].as_array().unwrap().len(), 1);
+}
+
 /// The memory of the backend in megabytes.
 fn resident(server: &Server) -> u64 {
     let output = std::process::Command::new("ps")
@@ -771,13 +838,54 @@ async fn every_entry_has_an_absolute_url_that_claims_no_more_than_was_recorded()
     store.event(4, "request_started", 0, b"GET ", data);
     store.event(5, "request_completed", 0, b"", json!({}));
     // A target with a port and no scheme, and one with both.
+    let target = |scheme: u8, port: u16, text: &[u8]| {
+        let mut target = vec![0u8; 128];
+        (target[0], target[2], target[4], target[8]) = (2, 128, text.len() as u8, scheme);
+        target[10..12].copy_from_slice(&port.to_le_bytes());
+        target[12..12 + text.len()].copy_from_slice(text);
+        target
+    };
     for (request, scheme, port) in [(6, 0u8, 8080u16), (7, 2, 0)] {
         let start = store.event(request, "request_started", 0, b"GET four.test", json!({}));
-        let mut target = vec![0u8; 128];
-        (target[0], target[2], target[4], target[8]) = (2, 128, 6, scheme);
-        target[10..12].copy_from_slice(&port.to_le_bytes());
-        target[12..18].copy_from_slice(b"/a?b=1");
+        let target = target(scheme, port, b"/a?b=1");
         store.event(request, "request_target", start, &target, json!({}));
+    }
+    // Schemes that are not the web's: with a class of their own, spelled out in
+    // the record, and one that an earlier browser did not name.
+    for (request, kind, class, named, text) in [
+        (8, "request_initiated", 16, "GET settings", "/x"),
+        (9, "request_initiated", 15, "GET myapp:", "open"),
+        (10, "request_initiated", 15, "GET ", "open"),
+        (11, "request_started", 15, "GET ftp://files.test", "/x"),
+        (12, "request_started", 15, "GET myapp:", "open"),
+        (13, "request_started", 15, "GET ", "open"),
+    ] {
+        let set = json!({"scheme_class": class});
+        let start = store.event(request, kind, 0, named.as_bytes(), set);
+        let target = target(0, 0, text.as_bytes());
+        store.event(request, "request_target", start, &target, json!({}));
+    }
+    // Where a redirect went that nothing followed.
+    for (request, named) in [(14, b"GET myapp:".as_slice()), (15, b"GET ")] {
+        let set = json!({"scheme_class": 1});
+        let start = store.event(request, "request_started", 0, b"GET one.test", set);
+        let set = json!({"status_code": 302});
+        let hop = store.event(request, "request_redirected", start, named, set);
+        store.event(
+            request,
+            "request_target",
+            hop,
+            &target(0, 0, b"open"),
+            json!({}),
+        );
+        let end = b"failed; redirect_not_followed";
+        store.event(
+            request,
+            "request_failed",
+            hop,
+            end,
+            json!({"error_code": -3}),
+        );
     }
     store.write(&server);
     let log = archive(&server, "").await;
@@ -822,8 +930,18 @@ async fn every_entry_has_an_absolute_url_that_claims_no_more_than_was_recorded()
                 vec!["scheme_unknown"]
             ),
             ("https://four.test/a?b=1", "", vec![]),
+            ("chrome://settings/x", "", vec![]),
+            ("myapp:open", "", vec![]),
+            ("unknown:open", unknown, vec!["scheme_unknown"]),
+            ("ftp://files.test/x", "", vec![]),
+            ("myapp:open", "", vec![]),
+            ("unknown:open", unknown, vec!["scheme_unknown"]),
+            ("http://one.test", both, vec!["host_only"]),
+            ("http://one.test", both, vec!["host_only", "scheme_unknown"]),
         ]
     );
+    let sent_to = |entry: usize| log["entries"][entry]["response"]["redirectURL"].clone();
+    assert_eq!([sent_to(14), sent_to(15)], ["myapp:open", "unknown:open"]);
     let redirect = &log["entries"][0]["response"];
     assert_eq!(redirect["redirectURL"], "unknown://two.test");
     // The backend map does not take the URL of a bare host for the path `/`.

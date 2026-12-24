@@ -297,4 +297,54 @@ void TheHeldWordOfManyThreads() {
   std::cout << "PASS threads that hold and write at once leave the queue's held word true: "
             << kRounds << " rounds, " << left_over << " with something left\n";
 }
+
+// One reason that many threads give at once while the ring gets room for one
+// record: it refuses some of them and then takes another. That record is all
+// there is to say, so whoever finds only after it that its own was refused must
+// not leave the reason said as held.
+void TheHeldWordOfOneReasonOfManyThreads() {
+  constexpr unsigned kRounds = 5'000;
+  constexpr unsigned kThreads = 6;
+  unsigned recorded = 0;
+  for (unsigned round = 0; round < kRounds; ++round) {
+    StreamEndSession session(kVmOnly);
+    const auto epoch = sink.NativeJsInvocationEpoch();
+    Fill(session.queue());
+    std::atomic<unsigned> ready{0};
+    std::vector<std::thread> threads;
+    const auto start = [&](const auto work) {
+      threads.emplace_back([&ready, work] {
+        ++ready;
+        while (ready.load() <= kThreads)
+          std::this_thread::yield();
+        work();
+      });
+    };
+    for (unsigned thread = 0; thread < kThreads; ++thread) {
+      start([epoch] {
+        for (int again = 0; again < 2; ++again)
+          sink.NoteNativeJsInvocationInputUnavailable(epoch, 0);
+      });
+    }
+    start([round, &session] {
+      // The room comes at another moment in each round.
+      for (std::atomic<unsigned> passed{0}; passed.fetch_add(1) < round % 256;) {
+      }
+      NativeProbeEvent event;
+      static_cast<void>(session.queue().TryPop(event));
+    });
+    for (auto& thread : threads)
+      thread.join();
+    const bool said = session.Holds(NativeHeld::kReasons);
+    const bool stored = std::ranges::any_of(session.Events(), [](const NativeProbeEvent& event) {
+      return event.header.type == reb::NativeProbeType::kGap;
+    });
+    assert(said != stored);
+    recorded += stored;
+  }
+  assert(recorded != 0);
+  std::cout
+      << "PASS a reason that a thread was refused and another recorded is not said to be held: "
+      << kRounds << " rounds, " << recorded << " with a record\n";
+}
 }  // namespace

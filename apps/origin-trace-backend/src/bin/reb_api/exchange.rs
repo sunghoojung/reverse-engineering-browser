@@ -162,7 +162,7 @@ pub(super) fn transport_error(
     format!(
         "reb-api stopped waiting after {limit}. The backend may still be working on the call, so check before you repeat an action. Start reb-api with a larger --timeout SECONDS (at most 3600) to wait longer. get_health shows the call that has waited longest and the free reader slots.{}",
         if operation == "native_console_action" {
-            " A Console command runs until it returns: native_console_action interrupt stops it. In a page that is paused in the debugger it waits until native_debugger_action resume."
+            " A Console command waits for a page that is busy, then runs until it returns: native_console_action interrupt stops it. In a page that is paused in the debugger it waits until native_debugger_action resume."
         } else {
             ""
         }

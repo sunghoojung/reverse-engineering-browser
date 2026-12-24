@@ -1,11 +1,10 @@
-// A recorded page has to behave like one that is not. Each scenario is played
-// twice against the network service and server of websocket_network_model.h:
-// once with the page's pipes going there directly, as without a session, and
-// once through the browser's relay. What the script could see and what the server
-// got have to be the same at every step.
+// A recorded page has to behave like one that is not, and its log has to say what
+// it did. Each scenario is played twice against the network service and server of
+// websocket_network_model.h: without a session, and followed by the browser. What
+// the script could see and what the server got have to be the same at every step.
 
 // What Blink does for a script that sends and closes.
-struct ScriptedPage final : RelayedPage {
+struct ScriptedPage final : SocketPage {
   std::size_t buffered_amount = 0;
 
   void Send(const std::string& text) {
@@ -65,8 +64,13 @@ struct ScriptedPage final : RelayedPage {
     }
   }
 
+  void OnDropChannel(bool whole, std::uint16_t code, const std::string& reason) override {
+    holds_back = buffered_amount != 0;
+    SocketPage::OnDropChannel(whole, code, reason);
+  }
+
   void GoOn() {
-    RelayedPage::GoOn();
+    SocketPage::GoOn();
     if (socket) {
       Flush();
     }
@@ -100,7 +104,7 @@ struct SocketPlayed {
 SocketPlayed PlaySocket(const SocketPlay& play, const SocketWay way) {
   SocketPlayed played{.seen = {}, .socket = std::make_unique<ModelSocket>(way)};
   ModelSocket& socket = *played.socket;
-  Check(socket.relayed == (way == SocketWay::kRelayed), "A session relays a connection");
+  Check(socket.followed == (way == SocketWay::kFollowed), "A session follows a connection");
   socket.Open();
   std::vector<std::size_t> told(3);
   const auto look = [&](const int now) {
@@ -151,26 +155,58 @@ SocketPlayed PlaySocket(const SocketPlay& play, const SocketWay way) {
 
 std::size_t things_seen = 0;
 
+// The log against what passed: every byte the network service read, whatever the
+// page took of it, the page's bytes in the order the server got them with the
+// count of those that went out, and the end as the page was told of it.
+void LogHasWhatPassed(const std::string& name, const SocketPlayed& played) {
+  const ModelSocket& socket = *played.socket;
+  const auto closed = ClosedOf(socket.record);
+  const auto read = ReadSocket(socket.record);
+  std::string bytes[2];
+  for (const int way : {0, 1}) {
+    for (const auto& message : read.messages[way]) {
+      bytes[way] += message.bytes;
+    }
+  }
+  const std::string& server = socket.network.server_bytes;
+  const bool sent = bytes[0].starts_with(server) &&
+                    (closed.sent.wire_bytes == server.size() ||
+                     // What waits for a server that takes no more was given out.
+                     (closed.sent.wire_bytes > server.size() && !socket.network.WroteAll()));
+  const auto told = [&played](const std::string_view what) {
+    return std::any_of(played.seen.begin(), played.seen.end(), [what](const std::string& line) {
+      return line.find(what) != std::string::npos;
+    });
+  };
+  const bool clean = (closed.flags & 2) != 0;
+  if (closed.sent.lost + closed.received.lost != 0 || bytes[1] != socket.network.heard || !sent ||
+      (clean ? told(": lost ") : told(": clean "))) {
+    throw std::runtime_error("The log is not what passed: " + name);
+  }
+}
+
 // Plays it both ways. Returns the recorded one, whose log has all it had.
 SocketPlayed PlaysTheSame(const SocketPlay& play) {
   // The clock starts again, so that no session is over before its connection.
-  ConfigureRelay();
+  ConfigureConnections();
   const SocketPlayed direct = PlaySocket(play, SocketWay::kDirect);
-  ConfigureRelay();
-  SocketPlayed relayed = PlaySocket(play, SocketWay::kRelayed);
-  if (direct.seen != relayed.seen || direct.socket->page.got != relayed.socket->page.got) {
+  ConfigureConnections();
+  SocketPlayed followed = PlaySocket(play, SocketWay::kFollowed);
+  if (direct.seen != followed.seen || direct.socket->page.got != followed.socket->page.got) {
     std::string text = "A recorded page is told something else: " + play.name + "\nwithout:";
     for (const std::string& line : direct.seen) {
       text += "\n  " + line;
     }
     text += "\nrecorded:";
-    for (const std::string& line : relayed.seen) {
+    for (const std::string& line : followed.seen) {
       text += "\n  " + line;
     }
     throw std::runtime_error(text);
   }
   things_seen += direct.seen.size();
-  return relayed;
+  StopConnections();
+  LogHasWhatPassed(play.name, followed);
+  return followed;
 }
 
 using SocketAct = std::function<void(ModelSocket&)>;
@@ -238,20 +274,7 @@ void PlaysWithSlowPages(const std::string& name,
     play.acts.insert(play.acts.end(), server.begin(), server.end());
     std::stable_sort(play.acts.begin(), play.acts.end(),
                      [](const auto& left, const auto& right) { return left.at < right.at; });
-    const SocketPlayed recorded = PlaysTheSame(play);
-    StopRelay();
-    // Every byte the network service handed over is in the log, also when the
-    // page did not read it. Only one that goes away takes some with it.
-    const auto closed = ClosedOf(recorded.socket->record);
-    const auto read = ReadSocket(recorded.socket->record);
-    std::size_t kept = 0;
-    for (const auto& message : read.messages[1]) {
-      kept += message.bytes.size();
-    }
-    const std::uint64_t handed_over = recorded.socket->network.HandedOver();
-    Check(closed.received.lost == 0 &&
-              (kept == handed_over || (closed.closer == 4 && kept < handed_over)),
-          "The recorder has everything the network service handed over");
+    PlaysTheSame(play);
   }
 }
 
@@ -334,9 +357,7 @@ void EqualSending() {
       played.acts.insert(played.acts.end(), more.begin(), more.end());
       std::stable_sort(played.acts.begin(), played.acts.end(),
                        [](const auto& left, const auto& right) { return left.at < right.at; });
-      const SocketPlayed recorded = PlaysTheSame(played);
-      StopRelay();
-      Check(ClosedOf(recorded.socket->record).sent.lost == 0, "The recorder has all of it");
+      PlaysTheSame(played);
     };
     play("sent and closed", {{100, closes}});
     play("sent twice", {{200, sends(sizes)}, {300, closes}});
@@ -428,13 +449,12 @@ void EqualAtRandom(const std::uint32_t seeds) {
       }
     }
     PlaysTheSame(play);
-    StopRelay();
   }
 }
 
 // Who closed is whose close went out first, and the log has both in the order
 // the browser saw them.
-void RelayWhoClosed() {
+void EqualWhoClosed() {
   struct Ended {
     std::string name;
     std::vector<SocketPlay::Act> acts;
@@ -468,11 +488,10 @@ void RelayWhoClosed() {
         {300, server},
         {400, [](ModelSocket& socket) { socket.network.ServerTakes(SIZE_MAX); }}},
        2,
-       {kPageClose, kServerClose, kDropped}},
+       {kServerClose, kPageClose, kDropped}},
   };
   for (const Ended& one : cases) {
     const SocketPlayed recorded = PlaysTheSame({.name = one.name, .acts = one.acts});
-    StopRelay();
     const auto read = ReadSocket(recorded.socket->record);
     std::vector<std::uint8_t> kinds;
     for (const auto& event : read.events) {
@@ -486,13 +505,14 @@ void RelayWhoClosed() {
 
 void WebSocketEqual() {
   events.clear();
-  RelayWhoClosed();
+  EqualWhoClosed();
   EqualBehindUnread();
   EqualSending();
   EqualAtRandom(500);
   Check(things_seen > 5'000, "Pages and servers see something");
-  LetRelaysGo();
-  std::cout << "PASS WebSocket relay: a recorded page sees and does the same as one without a "
-               "session: who closed, behind unread data, sending to a slow server, 500 random "
-               "connections\n";
+  LetConnectionsGo();
+  std::cout
+      << "PASS WebSocket connections: a recorded page sees and does the same as one without a "
+         "session: who closed, behind unread data, sending to a slow server, 500 random "
+         "connections\n";
 }

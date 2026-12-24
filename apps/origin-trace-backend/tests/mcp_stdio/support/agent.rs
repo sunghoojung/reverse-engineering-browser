@@ -48,6 +48,10 @@ impl AgentFixture {
             format!(
                 r#"#!/bin/bash
 set -euo pipefail
+if [[ -e "$HOME/browser-is-missing" ]]; then
+  echo 'REB_LIVE_SESSION_FAILURE: no browser is here'
+  exit 1
+fi
 mkdir -p "$REB_LIVE_SESSION_ROOT"
 dir="$REB_LIVE_SESSION_ROOT/$((4242 + $(ls "$REB_LIVE_SESSION_ROOT" | grep -c '^[0-9]*$' || true)))"
 mkdir -p "$dir/profile" "$dir/artifacts"
@@ -106,7 +110,7 @@ for _ in $(seq 1 400); do [[ -e "$dir/broker.ready" ]] && break; sleep 0.05; don
 backend=$!
 echo "$backend" > "$dir/backend.pid"
 # The real launcher's words when it found no browser left to close.
-trap '[[ -e "$dir/browser-closed" ]] && echo "Live session cleanup started: browser=none broker=$broker"; kill "$broker" 2>/dev/null || true; wait "$broker" 2>/dev/null || true; kill "$backend" 2>/dev/null; wait "$backend" 2>/dev/null; echo ended > "$dir/ended"; exit 0' TERM
+trap '[[ -e "$dir/browser-closed" ]] && echo "Live session cleanup started: browser=none broker=$broker"; kill "$broker" 2>/dev/null || true; wait "$broker" 2>/dev/null || true; kill "$backend" 2>/dev/null; wait "$backend" 2>/dev/null; echo ended > "$dir/ended"; while [[ -e "$HOME/storing-is-slow" ]]; do sleep 0.1; done; exit 0' TERM
 for _ in $(seq 1 400); do [[ -s "$dir/research-ui.endpoint" ]] && break; sleep 0.05; done
 echo "Origin Trace live session $(basename "$dir")"
 # A test that fails before it ends this session removes the root without
@@ -156,6 +160,10 @@ wait "$backend"
             )
             .env("REB_LIVE_SESSION_ROOT", &self.sessions)
             .env("REB_BRAVE_BINARY", self.root.path().join("brave.sh"))
+            .env(
+                "REB_ORIGIN_TRACE_BACKEND",
+                env!("CARGO_BIN_EXE_origin-trace-backend"),
+            )
             .env("REB_CONSOLE_DOCUMENT_START", "1")
             .env("REB_CAPTURE_REQUEST_CONTENT", "1")
             .env(

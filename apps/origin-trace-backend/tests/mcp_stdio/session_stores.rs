@@ -74,7 +74,7 @@ fn tree(folder: &Path) -> Vec<String> {
 }
 
 /// Starts a session, saves an API collection and a Wasm function name in it,
-/// ends it and returns the start answer.
+/// ends it, reads both again and returns the start answer.
 #[cfg(unix)]
 fn write_in_a_session(command: &mut Command) -> Value {
     let mut mcp = Mcp::from_command(
@@ -111,6 +111,11 @@ fn write_in_a_session(command: &mut Command) -> Value {
         "session_action",
         json!({"body": {"action": "end", "confirm": true}}),
     );
+    // The backend over the ended session has the stores that the session had.
+    let folders = call("get_api_collection", json!({}))["folders"].clone();
+    assert_eq!(folders[1]["name"], "Mine", "{folders}");
+    let names = call("get_wasm_annotations", json!({"sha256": digest}));
+    assert!(names.to_string().contains("decode"), "{names}");
     started
 }
 

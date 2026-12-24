@@ -105,8 +105,8 @@ async fn a_connected_console_and_its_stop_wait_out_a_dialog() {
     console.stop().await;
 }
 
-/// A page that never answers cannot hold the Console: its command is stopped
-/// once, which the browser answers for it.
+/// A page that never answers cannot hold the Console: a command that nobody
+/// waits for any more is stopped once, which the browser answers for it.
 #[tokio::test]
 async fn a_command_a_page_does_not_answer_is_stopped_once() {
     let (console, directory) = live_fixture().await;
@@ -114,15 +114,22 @@ async fn a_command_a_page_does_not_answer_is_stopped_once() {
     console.action(&evaluate(&identity)).await.unwrap();
     std::fs::write(directory.path().join("silent-page"), "").unwrap();
     let stop = json!({"action":"stop","session_id":identity});
+    let started = std::time::Instant::now();
     let error = console.action(&stop).await.unwrap_err();
-    assert_eq!(error.status, 408);
-    assert_eq!(sent(&directory, 5), 0, "it has its whole deadline first");
-    let state = console.state().await;
-    assert_eq!(state["busy"], true, "{state}");
+    assert_eq!(
+        (error.status, error.reason.code),
+        (408, Code::CommandOutcomeUnknown),
+        "the page had begun with it"
+    );
+    assert!(
+        started.elapsed() >= answer_deadline(false, 0),
+        "it has its whole deadline first"
+    );
+    assert_eq!(sent(&directory, 5), 1, "one Stop, for one command");
+    // The browser answered, so nothing is owed and the Console goes on.
     let state = console.state().await;
     assert_eq!(state["binding_state"], "connected", "{state}");
     assert!(state.get("busy").is_none(), "{state}");
-    assert_eq!(sent(&directory, 5), 1, "one Stop, for one command");
     // Nothing was confirmed, so nothing is forgotten: the next Stop clears.
     std::fs::remove_file(directory.path().join("silent-page")).unwrap();
     console.action(&stop).await.unwrap();

@@ -35,10 +35,6 @@ constexpr std::int32_t kErrorFailed = -2;
 constexpr std::int32_t kErrorAborted = -3;
 constexpr std::int32_t kErrorConnectionClosed = -100;
 
-std::uint64_t Now() {
-  return static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
-}
-
 std::size_t IndexOf(const NativeWebSocketDirection direction) noexcept {
   return direction == NativeWebSocketDirection::kSent ? 0 : 1;
 }
@@ -65,6 +61,10 @@ std::uint64_t ReadBytes(const std::span<const std::uint8_t> bytes, const std::si
 NativeWebSocketCapture& NativeWebSocketCapture::Get() {
   static base::NoDestructor<NativeWebSocketCapture> capture;
   return *capture;
+}
+
+std::uint64_t NativeWebSocketCapture::Now() noexcept {
+  return static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
 }
 
 NativeWebSocketCapture::NativeWebSocketCapture() = default;
@@ -144,8 +144,8 @@ void NativeWebSocketCapture::OnResponse(const std::uint64_t request_id,
       /*synthetic=*/false, /*network_headers=*/nullptr, /*has_body=*/false));
 }
 
-void NativeWebSocketCapture::OnRelayed(const std::uint64_t request_id,
-                                       base::OnceClosure hand_over) noexcept {
+void NativeWebSocketCapture::OnFollowed(const std::uint64_t request_id,
+                                        base::OnceClosure hand_over) noexcept {
   if (Connection* const connection = Find(request_id)) {
     connection->hand_over = std::move(hand_over);
   }
@@ -183,6 +183,7 @@ bool NativeWebSocketCapture::OnMessage(const std::uint64_t request_id,
                                        const NativeWebSocketOpcode opcode,
                                        const bool last,
                                        const std::span<const std::uint8_t> bytes,
+                                       const std::uint64_t time_ns,
                                        base::OnceClosure resume) noexcept {
   Connection* const connection = Find(request_id);
   // An empty frame inside a message says nothing the next one does not.
@@ -209,6 +210,7 @@ bool NativeWebSocketCapture::OnMessage(const std::uint64_t request_id,
   NativeWebSocketDirectionRange& range =
       index == 0 ? segment.summary.sent : segment.summary.received;
   NativeWebSocketEntry entry;
+  entry.time_ns = time_ns;
   entry.direction = static_cast<std::uint8_t>(direction);
   entry.length = bytes.size();
   if (content_) {
@@ -255,6 +257,7 @@ void NativeWebSocketCapture::OnWireSizes(const std::uint64_t request_id,
   }
   Direction& state = connection->directions[IndexOf(direction)];
   NativeWebSocketEntry entry;
+  entry.time_ns = Now();
   entry.kind = NativeWebSocketEntryKind::kWireSizes;
   entry.direction = static_cast<std::uint8_t>(direction);
   entry.flags = kNativeWebSocketEntryStored;
@@ -285,36 +288,37 @@ void NativeWebSocketCapture::OnNetworkGone(const std::uint64_t request_id) noexc
 
 void NativeWebSocketCapture::OnPageClose(const std::uint64_t request_id,
                                          const std::uint16_t code,
-                                         const std::string_view reason) noexcept {
+                                         const std::string_view reason,
+                                         const std::uint64_t time_ns) noexcept {
   Connection* const connection = Find(request_id);
   if (!connection) {
     return;
   }
-  if (!connection->closer) {
+  // One that comes too late to go out closes nothing.
+  if (!connection->closer && !connection->network_gone) {
     connection->closer = NativeWebSocketCloser::kPage;
   }
-  AppendEvent(*connection, NativeWebSocketEntryKind::kPageClose, code, 0, reason);
+  AppendEvent(*connection, NativeWebSocketEntryKind::kPageClose, code, 0, reason, time_ns);
 }
 
-void NativeWebSocketCapture::OnServerCloses(const std::uint64_t request_id) noexcept {
+void NativeWebSocketCapture::OnServerClose(const std::uint64_t request_id,
+                                           const std::uint64_t time_ns) noexcept {
   Connection* const connection = Find(request_id);
-  if (connection &&
-      connection->closer.value_or(NativeWebSocketCloser::kPage) == NativeWebSocketCloser::kPage) {
+  if (!connection) {
+    return;
+  }
+  if (connection->closer.value_or(NativeWebSocketCloser::kPage) == NativeWebSocketCloser::kPage) {
     connection->closer = NativeWebSocketCloser::kServer;
   }
-}
-
-void NativeWebSocketCapture::OnServerClose(const std::uint64_t request_id) noexcept {
-  OnServerCloses(request_id);
-  if (Connection* const connection = Find(request_id)) {
-    AppendEvent(*connection, NativeWebSocketEntryKind::kServerClose, 0, 0, {});
-  }
+  AppendEvent(*connection, NativeWebSocketEntryKind::kServerClose, 0, 0, {}, time_ns);
 }
 
 void NativeWebSocketCapture::OnDropped(const std::uint64_t request_id,
+                                       const bool whole,
                                        const bool clean,
                                        const std::uint16_t code,
-                                       const std::string_view reason) noexcept {
+                                       const std::string_view reason,
+                                       const std::uint64_t time_ns) noexcept {
   Connection* const connection = Find(request_id);
   if (!connection) {
     return;
@@ -334,9 +338,9 @@ void NativeWebSocketCapture::OnDropped(const std::uint64_t request_id,
   }
   // The network stack names no error for a drop; the row says what a drop
   // without a close handshake is.
-  connection->row_error = clean ? 0 : kErrorConnectionClosed;
+  connection->row_error = whole ? 0 : kErrorConnectionClosed;
   AppendEvent(*connection, NativeWebSocketEntryKind::kDropped, code,
-              clean ? kNativeWebSocketEntryClean : std::uint8_t{0}, reason);
+              clean ? kNativeWebSocketEntryClean : std::uint8_t{0}, reason, time_ns);
 }
 
 void NativeWebSocketCapture::OnFailed(const std::uint64_t request_id,
@@ -344,7 +348,8 @@ void NativeWebSocketCapture::OnFailed(const std::uint64_t request_id,
                                       const std::string_view message,
                                       const std::int32_t net_error,
                                       const std::uint16_t status_code,
-                                      const std::string_view disposition) noexcept {
+                                      const std::string_view disposition,
+                                      const std::uint64_t time_ns) noexcept {
   Connection* const connection = Find(request_id);
   if (!connection) {
     return;
@@ -361,7 +366,7 @@ void NativeWebSocketCapture::OnFailed(const std::uint64_t request_id,
   connection->row_error = net_error < 0 ? net_error : kErrorFailed;
   connection->disposition = disposition;
   AppendEvent(*connection, NativeWebSocketEntryKind::kFailed, static_cast<std::uint32_t>(net_error),
-              0, message);
+              0, message, time_ns);
 }
 
 void NativeWebSocketCapture::OnPageGone(const std::uint64_t request_id) noexcept {
@@ -459,7 +464,6 @@ NativeWebSocketCapture::Segment& NativeWebSocketCapture::OpenSegment(Connection&
   summary.index = connection.segments++;
   summary.sent.first = connection.directions[0].messages;
   summary.received.first = connection.directions[1].messages;
-  summary.first_time_ns = now;
   summary.log_length = kNativeWebSocketLogHeaderBytes;
   if (content_) {
     summary.flags |= kNativeWebSocketSegmentContent;
@@ -505,9 +509,9 @@ void NativeWebSocketCapture::Append(Connection& connection,
                                     const NativeWebSocketEntry& entry,
                                     const std::span<const std::uint8_t> bytes) {
   Segment& segment = OpenSegment(connection);
-  NativeWebSocketEntry timed = entry;
-  timed.time_ns = Now();
-  ++segment.summary.entries;
+  if (segment.summary.entries++ == 0) {
+    segment.summary.first_time_ns = entry.time_ns;
+  }
   segment.summary.log_length += kNativeWebSocketEntryBytes;
   if ((entry.flags & kNativeWebSocketEntryStored) != 0) {
     segment.summary.log_length += bytes.size();
@@ -520,7 +524,7 @@ void NativeWebSocketCapture::Append(Connection& connection,
     return;
   }
   if (!segment.refused) {
-    AppendNativeWebSocketEntry(segment.pending, timed, bytes);
+    AppendNativeWebSocketEntry(segment.pending, entry, bytes);
   }
   if (segment.summary.log_length >= kNativeWebSocketSegmentBytes) {
     EndSegment(connection);
@@ -533,8 +537,10 @@ void NativeWebSocketCapture::AppendEvent(Connection& connection,
                                          const NativeWebSocketEntryKind kind,
                                          const std::uint32_t code,
                                          const std::uint8_t flags,
-                                         const std::string_view text) {
+                                         const std::string_view text,
+                                         const std::uint64_t time_ns) {
   NativeWebSocketEntry entry;
+  entry.time_ns = time_ns;
   entry.kind = kind;
   entry.code = code;
   entry.flags = flags;

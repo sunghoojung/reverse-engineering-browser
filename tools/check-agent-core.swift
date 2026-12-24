@@ -489,6 +489,10 @@ enum AgentCoreChecks {
       ("get_wasm_runs", true, .full, [:], .run),
       ("get_wasm_run_memory", true, .auto, [:], refuse),
       ("get_wasm_run_memory", true, .full, [:], .run),
+      ("get_vm_state", true, .auto, [:], refuse),
+      ("get_vm_state", true, .full, [:], .run),
+      ("vm_state_action", false, .auto, [:], refuse),
+      ("vm_state_action", false, .full, [:], .run),
       ("search_wasm_inspection", true, .auto, [:], refuse),
       ("search_wasm_inspection", true, .full, [:], .run),
     ]

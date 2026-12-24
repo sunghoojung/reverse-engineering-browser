@@ -1,3 +1,32 @@
+diff --git a/content/browser/loader/navigation_url_loader_impl.cc b/content/browser/loader/navigation_url_loader_impl.cc
+index eea0b2d..f7aa7ad 100644
+--- a/content/browser/loader/navigation_url_loader_impl.cc
++++ b/content/browser/loader/navigation_url_loader_impl.cc
+@@ -325,18 +325,20 @@ std::unique_ptr<network::ResourceRequest> CreateResourceRequest(
+   devtools_instrumentation::MaybeAssignResourceRequestId(
+       frame_tree_node, request_info.devtools_navigation_token.ToString(),
+       *new_request);
+-  // REB: the renderer stack that started this navigation, by DevTools ID.
++  // REB: the renderer stack that started this navigation, by DevTools ID, or by
++  // one of our own when DevTools gave none: the network service tells the two
++  // apart.
+   if (const uint64_t reb_sequence =
+           request_info.begin_params->reb_initiator_stack_sequence) {
+     RenderProcessHost* process =
+         RenderProcessHost::FromID(request_info.initiator_process_id);
+-    const std::string id = request_info.devtools_navigation_token.ToString();
++    const std::string id = new_request->devtools_request_id.value_or(
++        "reb-" + request_info.devtools_navigation_token.ToString());
+     if (process && process->GetProcess().IsValid() &&
+         process->GetProcess().Pid() > 0 &&
+         reb::NotifyNativeNavigationInitiator(
+             id, static_cast<uint32_t>(process->GetProcess().Pid()),
+-            reb_sequence) &&
+-        !new_request->devtools_request_id) {
++            reb_sequence)) {
+       new_request->devtools_request_id = id;
+     }
+   }
 diff --git a/services/network/url_loader.cc b/services/network/url_loader.cc
 index 747330b..ae4860c 100644
 --- a/services/network/url_loader.cc

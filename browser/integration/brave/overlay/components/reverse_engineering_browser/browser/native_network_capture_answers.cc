@@ -79,6 +79,13 @@ void NativeNetworkCaptureSink::RecordServiceWorkerAnswer(const NativeAnsweredReq
   if (response == 0) {
     return;
   }
+  // The renderer hands a redirect over only when the page did not follow it,
+  // and nothing read a body of it.
+  if (head.headers->IsRedirect(nullptr)) {
+    NativeResponseBodyCapture::Get().RecordNotKept(response, head,
+                                                   NativeResponseBodyState::kRedirected);
+    return;
+  }
   const bool source = NativeArtifactCaptureSink::KeepsAsSource(request, head);
   if (!source && !capture_content_.load(std::memory_order_relaxed)) {
     return;

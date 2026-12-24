@@ -52,14 +52,20 @@ class Way:
     reloads: bool = False
     then: str = ""
     child: bool = False
+    # Whether the page can still say goodbye: a removed frame has nobody to send for it.
+    heard: bool = True
 
 
 def ways(fx: Fixture) -> list[Way]:
     other = f"{fx.cross_site_origin}/pausing/case.html?idle&other-site"
     return [
         Way("a reload by the page", "location.reload()", reloads=True),
+        Way("a link within its site", "location.href = '/pausing/case.html?idle&same-site'",
+            then="pausing:open:idle&same-site"),
         Way("a link to another site", f"location.href = '{other}'", then="pausing:open:idle&other-site"),
-        Way("a removed frame", "frameElement.remove()", child=True),
+        # A page without a response, which the browser holds back in another way.
+        Way("a page left for about:blank", "location.href = 'about:blank'"),
+        Way("a removed frame", "frameElement.remove()", child=True, heard=False),
         Way("a reload of the frame's parent", "parent.location.reload()", reloads=True, child=True),
         Way("a reload by the browser", action="reload", reloads=True),
         Way("a closed tab", action="close_tab"),
@@ -72,6 +78,7 @@ def leave(api: Api, fx: Fixture, way: Way, number: int) -> dict:
     pause = tab.stop()
     then = f"pausing:open:{query}" if way.reloads else way.then
     loads = len(fx.beacons(then))
+    tab.evaluate(pause["lease_id"], "globalThis.leaving = true")
     if way.action:
         try:
             api.post("/api/browser/actions", {"action": way.action})
@@ -88,8 +95,16 @@ def leave(api: Api, fx: Fixture, way: Way, number: int) -> dict:
 
     state = wait_until(ended, 10, 0.2) or tab.state()
     loaded = bool(wait_until(lambda: len(fx.beacons(then)) > loads, 10, 0.2)) if then else None
+
+    def said() -> list[str]:
+        # A beacon can overtake the one before it, and the longest has all of it.
+        return max(fx.beacons(f"pausing:goodbye:{query}"), key=len, default=[])
+
+    if way.heard:
+        wait_until(lambda: "unload" in said(), 5, 0.2)
     return {"availability": state.get("availability"), "document": bool(state.get("document")),
-            "paused": state.get("paused"), "last_clear": state.get("last_clear"), "loaded": loaded}
+            "paused": state.get("paused"), "last_clear": state.get("last_clear"), "loaded": loaded,
+            "did": said() if way.heard else None}
 
 
 def judge_leave(seen: dict) -> list[str]:
@@ -99,6 +114,10 @@ def judge_leave(seen: dict) -> list[str]:
     problems += unlike("last_clear", seen["last_clear"], "navigated")
     if seen["loaded"] is False:
         problems.append("the next page did not load")
+    if seen["did"] is not None:
+        # A page nobody sees has no change of its visibility to tell of.
+        did = [each for each in seen["did"] if each != "visibilitychange"]
+        problems += unlike("what the page still did", did, ["task", "pagehide", "unload"])
     return problems
 
 
@@ -679,7 +698,7 @@ def check(report: Report, issue: str, api: Api, fx: Fixture) -> None:
                 case.judge, case.passed)
     for number, way in enumerate(ways(fx), 1):
         attempt(report, issue, f"{way.name} while paused", lambda way=way, number=number: leave(api, fx, way, number),
-                judge_leave, "the page ran before it went, and nothing of it is held")
+                judge_leave, "the page ended its task, said its goodbyes and went, and nothing of it is held")
     attempt(report, issue, "commands in the middle of a six second loop",
             lambda: on_a_tab(api, fx, "idle&busy", look_loop), judge_loop,
             "each answered at once, the pause stopped the loop itself, and the breakpoint was met after it")

@@ -15,6 +15,7 @@
 
 #include "brave/components/reverse_engineering_browser/common/native_console_io.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_debugger_pause_agent.h"
+#include "overlay_stubs.h"
 
 namespace stand_in {
 
@@ -91,7 +92,43 @@ void Tab::Script(std::function<void()> step) {
 }
 
 void Tab::StopAt(Frame& at, std::string params) {
-  Script([this, &at, message = std::move(params)] { page.Stop(at, message); });
+  Script([this, &at, message = std::move(params)] { StopHere(at, message); });
+}
+
+void Tab::StopHere(Frame& at, const std::string_view params) {
+  const std::string task = "task " + std::to_string(at.host.console_id);
+  page.Stop(at, params);
+  if (!page.dead) {
+    page.did.push_back(task);
+  }
+}
+
+void Tab::CheckRecordedEnd(const std::uint8_t reason) {
+  Do([&] {
+    std::vector<std::uint8_t> ends;
+    for (const auto& record : reb::NativeRequestStackWalk::records) {
+      if (record.type == reb::NativeProbeType::kDebuggerAttached && record.tail[0] == 2) {
+        ends.push_back(record.tail[1]);
+      }
+    }
+    Check(ends == std::vector{reason}, "one record of the end, with the reason the state gives");
+  });
+}
+
+void Tab::CheckDid(const std::vector<std::string>& expected) {
+  Do([&] {
+    if (page.did != expected) {
+      std::string text;
+      for (const std::string& each : page.did) {
+        text += (text.empty() ? "" : ", ") + each;
+      }
+      std::string wanted;
+      for (const std::string& each : expected) {
+        wanted += (wanted.empty() ? "" : ", ") + each;
+      }
+      Crash("expected the page to do [" + wanted + "], and it did [" + text + "]");
+    }
+  });
 }
 
 void Tab::Eventually(const std::function<bool()>& done, const std::string_view what) {

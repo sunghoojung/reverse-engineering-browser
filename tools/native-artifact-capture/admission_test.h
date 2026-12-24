@@ -161,16 +161,21 @@ void InFlightPool(NativeArtifactCaptureSink& sink,
         "The pumped script is captured");
   client.transfers.clear();
 
+  // A new configuration ends an open stream with what arrived of it.
   const int stale = Begin(request);
   NativeArtifactBodyTee::Deliver(stale, source);
   Configure();
-  Check(Finish(stale) == 0 && sink.in_flight_bytes() == 0 && client.transfers.empty(),
-        "A stale stream is aborted and returns its share after reconfiguration");
-  client.transfers.clear();
+  const auto kept = client.transfers.extract(client.transfers.begin());
+  Check(client.transfers.empty() && kept.mapped()->ended && kept.mapped()->content == source &&
+            kept.mapped()->completion == reb::NativeArtifactBodyCompletion::kUnobserved,
+        "A stream that is open at a reconfiguration is kept as far as it came");
+  Check(Finish(stale) == 0 && client.transfers.empty(), "What it still gets is not recorded");
+  kept.mapped()->frames.clear();
   Check(sink.in_flight_bytes() == 0, "No share is left");
   std::cout << "PASS in-flight pool: 40 parallel streams, one chunk held per open body once "
                "written, a waiting body, declared lengths bound nothing, a 48 MiB body and a "
-               "20 MiB generated script kept whole through backpressure, stale abort\n";
+               "20 MiB generated script kept whole through backpressure, an open stream kept at a "
+               "reconfiguration\n";
 }
 
 // The browser keeps as many runtime snapshots and allocating scripts as pages
@@ -186,7 +191,7 @@ void RuntimeSnapshotsWithoutCountLimit(NativeArtifactCaptureSink& sink,
                            const bool with_source) {
     sink.CaptureRuntimeTypedArray(
         1, session, script, false, 0, 71, kFrame, "https://fixture.test/stack.js",
-        with_source ? mojo_base::BigBuffer(source) : mojo_base::BigBuffer({}), {},
+        with_source ? mojo_base::BigBuffer(source) : mojo_base::BigBuffer(), {},
         mojo_base::BigBuffer(buffer), {});
   };
   const auto refused = [&](const std::uint64_t session) {

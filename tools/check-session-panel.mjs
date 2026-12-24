@@ -231,7 +231,7 @@ assert(!/limit|budget/i.test(text()), 'a failed session names no limit');
 // profile and Advanced options, a dependency kept in step, and every option
 // sent with Start. The profile folder is native text.
 const optionValues = {fresh_profile: false, shields_lists: false, invocation_digests: true, request_stacks: true, promise_stacks: false,
-  wasm_dispatch: true, wasm_every_record: false, ignore_debugger_statements: true, native_debugger: false, complete_recording: false,
+  wasm_dispatch: true, wasm_every_record: false, ignore_debugger_statements: true, native_debugger: false, light_recording: false, complete_recording: false,
   document_start: true, canvas_images: true, browser_internal: false, extension_traffic: false};
 const options = (changes = {}) => Object.fromEntries(Object.entries(optionValues)
   .map(([key, value]) => [key, {value: changes[key] ?? value, default: value}]));
@@ -263,7 +263,7 @@ assert.deepEqual([...panel.querySelectorAll('#session-panel-advanced-options inp
   ['session-panel-option-shields-lists', false], ['session-panel-option-request-stacks', true], ['session-panel-option-promise-stacks', false],
   ['session-panel-option-wasm-dispatch', true], ['session-panel-option-wasm-every-record', false],
   ['session-panel-option-ignore-debugger-statements', true], ['session-panel-option-native-debugger', false],
-  ['session-panel-option-complete-recording', false], ['session-panel-option-document-start', true], ['session-panel-option-canvas-images', true],
+  ['session-panel-option-light-recording', false], ['session-panel-option-complete-recording', false], ['session-panel-option-document-start', true], ['session-panel-option-canvas-images', true],
   ['session-panel-option-browser-internal', true], ['session-panel-option-extension-traffic', false]],
   'native’s values, a saved choice included, in a fixed order');
 // The pausing debugger is labeled an experiment, off by default, and says
@@ -307,6 +307,30 @@ for (const phrase of ['Complete recording (experiment)',
   assert.deepEqual([...implied, ...samplers].map(key => option(key).checked), [true, true, false], 'complete recording leaves no choice behind');
   for (const key of implied) assert.equal(option(key).getAttribute('aria-disabled'), null, `${key} is free again`);
   toggle('wasm_every_record');
+}
+// Light recording is the other experiment that records, and only one can be on.
+// It leaves the page near its own speed, so no sampler runs beside it.
+for (const phrase of ['Light recording (experiment)', 'none of the steps the code takes', 'A replay adds the steps later',
+  'A script can time its calls into the browser.']) {
+  assert(text().includes(phrase), `light recording says: ${phrase}`);
+}
+{
+  const samplers = ['wasm_dispatch', 'wasm_every_record'], shown = keys => keys.map(key => option(key).checked);
+  toggle('light_recording');
+  assert.deepEqual(shown(['request_stacks', ...samplers]), [true, false, false], 'light recording turns no sampler on');
+  for (const key of samplers) {
+    assert.equal(option(key).getAttribute('aria-disabled'), 'true', `${key} is held while light recording is on`);
+    assert(option(key).closest('label').textContent.includes('A light recording takes no samples'), 'and says why');
+    toggle(key);
+    assert.equal(option(key).checked, false, `${key} cannot be turned on beside it`);
+  }
+  assert.equal(option('request_stacks').getAttribute('aria-disabled'), null, 'request stacks stay a choice');
+  toggle('complete_recording');
+  assert.deepEqual(shown(['light_recording', 'complete_recording', ...samplers]), [false, true, true, true], 'one recording at a time');
+  toggle('light_recording');
+  assert.deepEqual(shown(['light_recording', 'complete_recording', ...samplers]), [true, false, false, false], 'in both directions');
+  toggle('light_recording');
+  assert.deepEqual(shown(['request_stacks', ...samplers]), [true, true, true], 'light recording leaves no choice behind');
 }
 // Promise stacks need request stacks: turning one on turns on the other, and
 // turning request stacks off takes promise stacks with it.
@@ -362,7 +386,7 @@ assert.deepEqual(startOptions.at(-1), {...optionValues, browser_internal: true},
 // what changed, and keeps Advanced options as it was. Start names the
 // revision it showed, which native compares.
 const perSession = changes => Object.fromEntries(Object.entries(options(changes)).map(([key, value]) =>
-  [key, {...value, saved: !['fresh_profile', 'shields_lists', 'native_debugger', 'complete_recording'].includes(key)}]));
+  [key, {...value, saved: !['fresh_profile', 'shields_lists', 'native_debugger', 'light_recording', 'complete_recording'].includes(key)}]));
 push({panel: 'hidden'});
 push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession(), defaults: 4}));
 panel.querySelector('#session-panel-advanced').click();
@@ -428,6 +452,28 @@ assert.equal(option('wasm_every_record').checked, false, 'Metadata only shows th
 buttonNamed('Start Session').click();
 await settle();
 assert.equal(startOptions.at(-1).complete_recording, false, 'a Metadata only start never names it');
+{
+  const back = posted.length;
+  radio('content').checked = true;
+  radio('content').dispatchEvent(new window.Event('change'));
+  toggle('light_recording');
+  buttonNamed('Start Session').click();
+  await settle();
+  assert.equal(posted.length, back + 1);
+  assert.deepEqual(startOptions.at(-1), {...optionValues, light_recording: true, wasm_dispatch: false, extension_traffic: true},
+    'a Content start names light recording and no sampler');
+  radio('metadata').checked = true;
+  radio('metadata').dispatchEvent(new window.Event('change'));
+  assert.equal(option('light_recording'), null, 'Metadata only hides light recording too');
+  buttonNamed('Start Session').click();
+  await settle();
+  assert.equal(startOptions.at(-1).light_recording, false, 'a Metadata only start never names light recording');
+  radio('content').checked = true;
+  radio('content').dispatchEvent(new window.Event('change'));
+  toggle('complete_recording');
+  radio('metadata').checked = true;
+  radio('metadata').dispatchEvent(new window.Event('change'));
+}
 assert.equal(startOptions.at(-1).wasm_every_record, false, 'nor what it would have turned on');
 radio('content').checked = true;
 radio('content').dispatchEvent(new window.Event('change'));

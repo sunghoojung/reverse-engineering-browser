@@ -145,6 +145,31 @@ void StateOfABusyPage(Tab& tab) {
   CheckWord(tab.State(), "renderer", "answering");
 }
 
+// A state read is not held up by the commands that the page does not answer.
+void StateBesideCommandsThatWait(Tab& tab, const int commands) {
+  tab.Select(Tab::kTop);
+  tab.Do([] { World::Get().renderer_blocked = true; });
+  std::vector<std::future<Reply>> held;
+  for (int each = 0; each < commands; ++each) {
+    held.push_back(tab.AskSoon(Operation::kPause, Tab::kTop, 0, kPause));
+  }
+  tab.Eventually([] { return World::Get().Waiting(Queue::kInspector) != 0; },
+                 "a command reached the renderer");
+  const auto asked = std::chrono::steady_clock::now();
+  const Reply state = tab.State();
+  const auto waited = std::chrono::steady_clock::now() - asked;
+  CheckWord(state, "renderer", "not_answering");
+  Check(waited < std::chrono::milliseconds(reb::kNativeDebuggerPauseReplyMs / 2),
+        "a state read that does not wait for the commands before it");
+  for (std::future<Reply>& each : held) {
+    Check(!each.get().arrived, "no answer made up for a command that did not run in time");
+  }
+  tab.Do([] { World::Get().renderer_blocked = false; });
+  tab.Settle();
+  tab.Do([&] { Check(tab.page.Count("Debugger.pause") == 0, "late commands that never ran"); });
+  CheckWord(tab.State(), "renderer", "answering");
+}
+
 // The page stops and answers nothing after that: the stop is known anyway.
 void StateOfAStoppedPageThatDoesNotAnswer(Tab& tab) {
   tab.Select(Tab::kTop);
@@ -579,6 +604,10 @@ void AddStopCases(std::vector<Case>& cases) {
        {"a stop with several reasons", StopWithSeveralReasons},
        {"async frames", AsyncFrames},
        {"the state of a busy page", StateOfABusyPage},
+       {"a state read beside a command that waits",
+        [](Tab& tab) { StateBesideCommandsThatWait(tab, 1); }},
+       {"a state read beside many commands that wait",
+        [](Tab& tab) { StateBesideCommandsThatWait(tab, 12); }},
        {"the state of a stopped page that does not answer", StateOfAStoppedPageThatDoesNotAnswer},
        {"a command that comes too late", CommandThatComesTooLate},
        {"a pause is not used up by another document", PauseIsNotUsedUpByAnotherDocument},

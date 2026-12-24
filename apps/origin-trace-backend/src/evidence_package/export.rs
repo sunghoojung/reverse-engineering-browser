@@ -307,6 +307,7 @@ fn source_artifact(value: &mut Value) -> Result<(Key, Value)> {
         projected[field] = value[field].clone();
     }
     projected["byte_size"] = json!(value["byte_size"].as_u64().unwrap().to_string());
+    crate::evidence::copy_completion(value, &mut projected);
     if legacy {
         projected["execution_context_id"] = Value::Null;
     }

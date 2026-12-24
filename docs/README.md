@@ -142,6 +142,7 @@ Virtual machines:
 - [Native VM recording roadmap v1](./product/native-vm-recorder-roadmap-v1.md)
 - [Reading values from a replay v1](./product/value-replay-v1.md)
 - [The replay tool v1](./product/replay-tool-v1.md)
+- [The states of a guest VM v1](./product/vm-states-v1.md)
 
 Workspaces and tools:
 

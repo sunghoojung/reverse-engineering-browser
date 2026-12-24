@@ -121,6 +121,8 @@ fn show_paths(value: &mut Value) {
 /// The session this connection started, for saying what became of it: its
 /// backend can no longer answer that once it is over.
 pub(super) struct Session {
+    #[cfg(unix)]
+    started: origin_trace_backend::session_launch::Started,
     id: String,
     folder: String,
     log: std::path::PathBuf,
@@ -137,14 +139,83 @@ pub(super) enum Over {
     Replaced,
 }
 
+/// Where the connection is when the session it started is over.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum After {
+    /// On what that session stored. `home` says it came from another session, to
+    /// which it can go back.
+    Reading { home: bool },
+    /// Back on the session it was opened on.
+    Home,
+    /// On none.
+    Nowhere,
+}
+
+impl After {
+    /// What the connection can do now, for the end of an answer.
+    fn next(self) -> &'static str {
+        match self {
+            Self::Reading { home: false } => {
+                "This connection goes on reading that: the read tools answer from it, and vm_state_action replays a recording. Nothing can be captured there any more. Call start_live_session for a new session."
+            }
+            Self::Reading { home: true } => {
+                "This connection goes on reading that, because it holds a recording: the read tools answer from it, and vm_state_action replays it. Nothing can be captured there any more. session_action end with confirm true, once more, goes back to the session the connection was opened with, and start_live_session starts a new one."
+            }
+            Self::Home => {
+                "This connection is back on the session it was opened with, so read get_session_context before you go on, or call start_live_session for a new session."
+            }
+            Self::Nowhere => {
+                "This connection has no session now: call start_live_session to start a new one."
+            }
+        }
+    }
+}
+
 impl Session {
     #[cfg(unix)]
-    pub(super) fn of(started: &origin_trace_backend::session_launch::Started) -> Self {
+    pub(super) fn of(started: origin_trace_backend::session_launch::Started) -> Self {
         Self {
             id: started.session_id.clone(),
             folder: shown(&started.session_dir.display().to_string()),
             log: started.log_file.clone(),
+            started,
         }
+    }
+
+    /// Where this connection is once the session is over. A recording is read, and
+    /// replayed, only then, so a connection stays on one that has a recording; one
+    /// that has no other session to go back to stays on any.
+    pub(super) fn after(&self, home: bool) -> After {
+        #[cfg(unix)]
+        if self.started.records || !home {
+            return After::Reading { home };
+        }
+        if home { After::Home } else { After::Nowhere }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn started(&self) -> &origin_trace_backend::session_launch::Started {
+        &self.started
+    }
+
+    /// The answer of a read that came while it is still being stored.
+    #[cfg(unix)]
+    pub(super) fn ending(&self) -> String {
+        format!(
+            "The live session {} is still ending: what it recorded is being stored and checked, which takes longer for a big recording. Send the same call again. No request was sent.",
+            self.id
+        )
+    }
+
+    /// The answer when its files cannot be read over this connection.
+    #[cfg(unix)]
+    pub(super) fn unreadable(&self, error: &str) -> String {
+        format!(
+            "What the live session {} recorded is kept in {}, and cannot be read over this connection. {} No request was sent.",
+            self.id,
+            self.folder,
+            shown(error)
+        )
     }
 
     /// What ended it, from the launcher's log: it names a failure, and lists
@@ -170,26 +241,64 @@ impl Session {
         }
     }
 
-    /// The answer to a call that has no session any more. `home` says the
-    /// connection went back to the session it was opened on.
-    pub(super) fn over(&self, over: Over, home: bool) -> String {
+    /// That the session is over, and where the connection is now.
+    pub(super) fn over(&self, over: Over, after: After) -> String {
         let cause = match over {
             Over::Ended => "session_action end stopped it".to_owned(),
             Over::Stopped => self.cause(),
             Over::Replaced => "start_live_session ended it to start another".to_owned(),
         };
-        let next = if over == Over::Replaced {
-            "The calls after that start are for the new session."
-        } else if home {
-            "This connection is back on the session it was opened with, so read get_session_context before you go on, or call start_live_session for a new session."
-        } else {
-            "This connection has no session now: call start_live_session to start a new one."
+        let next = match over {
+            Over::Replaced => "The calls after that start are for the new session.",
+            Over::Ended | Over::Stopped => after.next(),
         };
         format!(
             "The live session this connection started (session_id {}) is over: {cause}. What it recorded is kept in {}. {next}",
             self.id, self.folder
         )
     }
+
+    /// The answer of a tool that drives a session, on one that is over.
+    pub(super) fn drives_nothing(&self, tool: &str) -> String {
+        format!(
+            "{tool} acts on a running session, and session {} is over: this connection only reads what it recorded. Call start_live_session for a new session. No request was sent.",
+            self.id
+        )
+    }
+
+    /// Where a start that failed leaves the connection, after it ended this session
+    /// first.
+    pub(super) fn stays(&self, after: After) -> String {
+        format!(
+            "The session this connection had, {}, was ended before that and is kept in {}. {}",
+            self.id,
+            self.folder,
+            after.next()
+        )
+    }
+
+    /// The answer when the connection leaves a session it was only reading.
+    pub(super) fn left(&self, home: bool) -> String {
+        let next = if home {
+            "It is back on the session it was opened with, so read get_session_context before you go on."
+        } else {
+            "It has no session now: call start_live_session to start a new one."
+        };
+        format!(
+            "This connection no longer reads session {}, which stays in {}. {next}",
+            self.id, self.folder
+        )
+    }
+}
+
+/// Adds where the connection is now to the answer of session_action end.
+pub(super) fn say_next(result: &mut Value, next: &str) {
+    let Some(document) = result["structuredContent"].as_object_mut() else {
+        return;
+    };
+    document.insert("mcp_next".into(), json!(next));
+    let text = serde_json::to_string(&result["structuredContent"]).unwrap_or_default();
+    result["content"] = json!([{"type": "text", "text": text}]);
 }
 
 /// Whether the backend at `base` is gone within `patience`: the launcher takes

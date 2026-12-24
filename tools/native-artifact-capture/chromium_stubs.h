@@ -334,6 +334,12 @@ class HttpResponseHeaders {
   std::optional<std::string> content_encoding;
   std::vector<std::pair<std::string, std::string>> lines;
   int response_code() const { return code; }
+  bool IsRedirect(std::string* /*location*/) const {
+    return code >= 301 && code <= 308 && code != 304 &&
+           std::ranges::any_of(lines, [](const auto& line) {
+             return line.first == "Location" && !line.second.empty();
+           });
+  }
   std::optional<std::string> GetNormalizedHeader(std::string_view name) const {
     return name == "Content-Encoding" ? content_encoding : std::nullopt;
   }
@@ -394,7 +400,7 @@ class URLResponseHead {
 }  // namespace mojom
 }  // namespace network
 namespace mojo {
-// Most tests hand a number around. The WebSocket relay reads the pipe behind it
+// Most tests hand a number around. The WebSocket tests read the pipe behind it
 // (websocket_mojo_stubs.h).
 class DataPipeConsumerHandle;
 struct ScopedDataPipeConsumerHandle {
@@ -428,6 +434,7 @@ class DataPipeDrainer {
 namespace mojo_base {
 class BigBuffer {
  public:
+  BigBuffer() = default;
   explicit BigBuffer(std::span<const std::uint8_t> bytes) : bytes_(bytes.begin(), bytes.end()) {}
   std::size_t size() const { return bytes_.size(); }
   const std::uint8_t* data() const { return bytes_.data(); }

@@ -159,6 +159,37 @@ EncodeNativeMemoryCacheReusePayload(const std::uint8_t resource_type,
          value == NativeSchemeClass::kWs || value == NativeSchemeClass::kWss;
 }
 
+// What a lifecycle payload holds between its method and its host: the scheme of
+// a URL whose record says it nowhere else, as `ftp://host`, or as `myapp:` for
+// a URL without a host. Both parts are empty when the host stands alone, and
+// for a URL that could not be parsed, which has no scheme.
+struct NativeSpelledScheme {
+  std::string_view scheme;
+  std::string_view separator;
+};
+
+[[nodiscard]] constexpr NativeSpelledScheme SpellNativeScheme(
+    const std::string_view scheme,
+    const std::string_view host) noexcept {
+  return {scheme, scheme.empty() ? "" : host.empty() ? ":" : "://"};
+}
+
+// A start names its scheme class, which says every scheme but the unlisted ones.
+[[nodiscard]] constexpr NativeSpelledScheme SpellNativeStartScheme(
+    const std::string_view scheme,
+    const std::string_view host) noexcept {
+  return ClassifyNativeScheme(scheme) == NativeSchemeClass::kOther ? SpellNativeScheme(scheme, host)
+                                                                   : NativeSpelledScheme{};
+}
+
+// A redirect names no class: any target but a web one is spelled out.
+[[nodiscard]] constexpr NativeSpelledScheme SpellNativeRedirectScheme(
+    const std::string_view scheme,
+    const std::string_view host) noexcept {
+  return IsProxiedSchemeClass(ClassifyNativeScheme(scheme)) ? NativeSpelledScheme{}
+                                                            : SpellNativeScheme(scheme, host);
+}
+
 [[nodiscard]] inline NativeProbeEvent MakeNativeCaptureExclusionEvent(
     const std::uint64_t session_id,
     const std::uint64_t sequence_number,

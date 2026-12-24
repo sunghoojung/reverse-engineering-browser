@@ -241,9 +241,9 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
         guard !(modeHeld && start.mode == .content) else {
           throw SessionPanelRefusal("Metadata only is held for this app run; Settings says why.")
         }
-        // Complete recording keeps request content, which only Content capture has.
-        guard !(chosen.completeRecording && start.mode != .content) else {
-          throw SessionPanelRefusal("Complete recording keeps request content, so it needs Content capture.")
+        // A recording keeps request content, which only Content capture has.
+        guard !((chosen.completeRecording || chosen.lightRecording) && start.mode != .content) else {
+          throw SessionPanelRefusal("\(chosen.lightRecording ? "Light" : "Complete") recording keeps request content, so it needs Content capture.")
         }
         guard (seenDefaults as? NSNumber)?.intValue == defaultsRevision else {
           throw SessionPanelRefusal("Settings changed the capture defaults, and the panel shows them now. Check them, then start again.")

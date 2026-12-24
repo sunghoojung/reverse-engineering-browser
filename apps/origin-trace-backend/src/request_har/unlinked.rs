@@ -86,6 +86,12 @@ pub(super) fn unlinked(
     if let Some(data) = request.post_data {
         har_request["postData"] = data;
     }
+    // Where a service worker sent the page, which did not go there.
+    let unfollowed = !row["unfollowed_redirect"].is_null();
+    let redirect_url = match unfollowed {
+        true => address::of_location(&url, &response_headers),
+        false => String::new(),
+    };
     let mut document = json!({
         "startedDateTime": iso_date(start),
         "time": time,
@@ -93,14 +99,14 @@ pub(super) fn unlinked(
         "response": {"status": row["status"].as_u64().unwrap_or(0), "statusText": "", "httpVersion": version,
             "cookies": cookies(&response_headers, "set-cookie"), "headers": response_headers,
             "content": content(row, &response),
-            "redirectURL": "", "headersSize": -1, "bodySize": -1},
+            "redirectURL": redirect_url, "headersSize": -1, "bodySize": -1},
         "cache": {},
         "timings": {"send": 0, "wait": time, "receive": 0},
         "_reb": {"row_id": row["id"], "hop": 0, "hops": 0, "outcome": "unlinked",
             "monotonic_time_ns": start.to_string(), "protocol": protocol, "url_complete": url_gap.is_none(),
             "memory_cache": row["memory_cache"], "blocked_reason": row["blocked_reason"],
             "from_service_worker": row["from_service_worker"] == true,
-            "target_kind": row["target_kind"],
+            "target_kind": row["target_kind"], "redirect_not_followed": unfollowed,
             "request_body": request.state, "request_body_artifact_id": request.artifact,
             "response_body": case, "response_body_artifact_id": response.artifact,
             "missing": documents(&gaps)},

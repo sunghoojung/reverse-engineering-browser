@@ -16,13 +16,13 @@
 
 namespace reb {
 
-// Relays the connection NativeWebSocketCapture follows as `request_id`: takes
+// Follows the connection NativeWebSocketCapture knows as `request_id`: takes
 // `client`, the page's, puts its own there for the network service, and returns
-// what that service reports to. It passes everything on in order, tells the
-// recorder first, and deletes itself once both sides are done with it.
-// `headers_id` is how the recorder names the request's header blocks, none
-// without content.
-[[nodiscard]] mojo::PendingRemote<network::mojom::WebSocketObserver> RelayNativeWebSocket(
+// what that service reports to. The handshake goes through here; once it is
+// answered the page and the network service are connected to each other, and
+// what is recorded is the network service's report. `headers_id` is how the
+// recorder names the request's header blocks, none without content.
+[[nodiscard]] mojo::PendingRemote<network::mojom::WebSocketObserver> FollowNativeWebSocket(
     std::uint64_t request_id,
     std::optional<std::string> headers_id,
     mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>& client);

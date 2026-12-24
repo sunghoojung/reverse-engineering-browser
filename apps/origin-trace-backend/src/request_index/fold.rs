@@ -1,7 +1,8 @@
 //! Folding one event into its request row: a new row, its members, its
 //! child records and its lifecycle.
 use super::{
-    BodyChild, Child, Member, Root, Row, UNIDENTIFIED, Watch, lost_headers, number, payload_text,
+    BodyChild, Child, Member, Root, Row, UNIDENTIFIED, Watch, WorkerAnswer, lost_headers, number,
+    payload_text,
     records::{
         blocked_reason, canonical, context_token, decode_response_body, decode_target,
         extension_link, length, memory_cache, memory_cache_resource, memory_cache_target,
@@ -19,6 +20,9 @@ use serde_json::Value;
 /// Loader kind of a CORS preflight, which the network service sends itself
 /// (protocol/native-network-v3.md "CORS preflights").
 pub(super) const CORS_PREFLIGHT_KIND: u8 = 11;
+
+/// `blink::mojom::ResourceType::kScript`.
+const SCRIPT_TYPE: i64 = 3;
 
 impl Row {
     pub(super) fn new(id: String, kind: &str, start: u64, end: u64) -> Self {
@@ -70,6 +74,7 @@ impl Row {
             renderer: false,
             worker_started: false,
             main_frame: false,
+            script: false,
             scheme_class: 0,
             stack_state: 0,
             navigation_script: false,
@@ -284,7 +289,12 @@ pub(super) fn fold_lifecycle(
     row.browser |= context_token(event).is_some();
     lost_headers::fold_lifecycle(row, event);
     if worker_end(event) {
-        row.worker_answer = Some((kind == "request_failed", code, number(&event["error_code"])));
+        row.worker_answer = Some(WorkerAnswer {
+            failed: kind == "request_failed",
+            code,
+            error: number(&event["error_code"]),
+            redirected: not_followed,
+        });
     }
     redirects::advance(row, kind);
     if let Some((method, value)) = target.filter(|_| incoming >= row.target_rank) {
@@ -300,8 +310,9 @@ pub(super) fn fold_lifecycle(
             text(&event["sequence_number"]),
         ));
     }
-    // A loader that hands its redirect over has not followed it.
-    if not_followed || (interruption && payload == "redirect_handoff") {
+    // A loader that hands its redirect over has not followed it. The worker's
+    // end is not of the browser's own chain.
+    if (not_followed && !worker_end(event)) || (interruption && payload == "redirect_handoff") {
         redirects::stop(row);
     }
     let flags = number(&event["flags"]);
@@ -323,6 +334,7 @@ pub(super) fn fold_lifecycle(
     }
     if kind == "request_started" {
         row.worker_started |= flags & 4 != 0;
+        row.script = number(&event["resource_type"]) == SCRIPT_TYPE;
         // Kind 2 is a download, which carries the main frame's type.
         row.main_frame |=
             number(&event["resource_type"]) == 0 && !matches!(loader_kind, 2 | CORS_PREFLIGHT_KIND);

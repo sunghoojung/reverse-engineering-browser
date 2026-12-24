@@ -1,6 +1,9 @@
 //! How a folded row reads in Traffic: its outcome, name, initiator, site,
 //! domain and response body case, ported from the Traffic model.
-use super::{BodyChild, Row, TYPES, UNIDENTIFIED, View, clamp, js_space, redirects::stopped, text};
+use super::{
+    BodyChild, Row, TYPES, UNIDENTIFIED, View, clamp, js_space, records::source_mime,
+    redirects::stopped, text,
+};
 use serde_json::{Value, json};
 
 /// Chromium's `net::ERR_ABORTED`: someone or something stopped the request.
@@ -15,19 +18,22 @@ const ERR_FAILED: i64 = -2;
 /// followed has its answer. The browser ends one with ERR_ABORTED, or a
 /// keepalive one with ERR_FAILED: only another error says that it was refused.
 pub(super) fn outcome(row: &Row) -> (bool, bool, i64, i64) {
-    match row.worker_answer {
-        Some((failed, code, error)) => {
-            (failed, false, if code > 0 { code } else { row.code }, error)
+    let (failed, interrupted, code, error) = match &row.worker_answer {
+        Some(answer) => {
+            let code = if answer.code > 0 {
+                answer.code
+            } else {
+                row.code
+            };
+            (answer.failed, false, code, answer.error)
         }
-        None => match stopped(row) {
-            Some((code, target)) => {
-                let left =
-                    row.error == ERR_ABORTED || (row.error == ERR_FAILED && target.is_some());
-                (row.failed && !left, false, code, row.error)
-            }
-            None => (row.failed, row.interrupted, row.code, row.error),
-        },
-    }
+        None => (row.failed, row.interrupted, row.code, row.error),
+    };
+    let Some((code, target)) = stopped(row) else {
+        return (failed, interrupted, code, error);
+    };
+    let left = error == ERR_ABORTED || (error == ERR_FAILED && target.is_some());
+    (failed && !left, false, code, error)
 }
 
 /// Last path segment plus query; port of `trafficShortName`.
@@ -168,10 +174,12 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
         });
         return (case, Some(body));
     }
-    let case = if row.response.is_some() {
+    let case = if stopped(row).is_some() {
+        "redirected"
+    } else if row.response.is_some() {
         if row.preflight_of.is_some() {
             "preflight"
-        } else if matches!(row.resource.as_str(), "js" | "wasm") {
+        } else if kept_as_source(row) {
             "source_artifact"
         } else {
             "no_record"
@@ -180,8 +188,6 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
         "memory_cache"
     } else if row.worker_served && !failed && !interrupted && row.rank >= 5 {
         "service_worker"
-    } else if stopped(row).is_some() {
-        "redirected"
     // A failure, an ended observation or an open request after a redirect is
     // that, not a redirect whose body was discarded.
     } else if failed {
@@ -205,6 +211,13 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
         "no_response"
     };
     (case, None)
+}
+/// Whether the browser stores the row's final response as a script or a module,
+/// which has no body record: it was asked for as a script, or its type says so,
+/// as one read with `fetch` does. Shields' own answer is not stored at all.
+fn kept_as_source(row: &Row) -> bool {
+    row.shields.as_deref() != Some("replaced")
+        && (row.script || row.mime.as_deref().is_some_and(source_mime))
 }
 /// The row's transferred and resource bytes, as far as they are known. A request
 /// stopped after its response began ends with both lengths zero whatever had

@@ -22,18 +22,23 @@ interface NativeConsoleControl {
 // Sources and results are BigStrings: anything large moves to shared memory,
 // so no command or value is cut to fit a Mojo message.
 // Listing the pages asks none of them, so nothing here is needed for it.
+//
+// `turn` holds one word (native_console_turn.h). The renderer takes it before
+// anything of the command runs; a command whose word the browser took back
+// first runs nothing. So a page that is busy may take a command up at any later
+// time, and one that nobody waits for any more never starts.
 interface NativeConsoleAgent {
   // Sent before each command, which cannot begin until it is bound.
   BindControl(pending_receiver<NativeConsoleControl> control);
   Runtime(mojo_base.mojom.UnguessableToken document,
           uint64 request_id,
-          uint64 expires_at_monotonic_us,
+          mojo_base.mojom.UnsafeSharedMemoryRegion turn,
           mojo_base.mojom.BigString command) => (uint16 status,
                                                  uint16 type,
                                                  mojo_base.mojom.BigString text);
   Evaluate(mojo_base.mojom.UnguessableToken document,
            uint64 request_id,
-           uint64 expires_at_monotonic_us,
+           mojo_base.mojom.UnsafeSharedMemoryRegion turn,
            mojo_base.mojom.BigString source) => (uint16 status,
                                                  uint16 type,
                                                  mojo_base.mojom.BigString text);

@@ -353,7 +353,7 @@ pub(super) fn body_case_meaning(case: &str) -> &'static str {
         "malformed" => "the response body record is malformed",
         "source_artifact" => "a script or Wasm response, retained as a source artifact",
         "no_record" => {
-            "the browser saw a response but no body record is indexed: not a content capture session, or still arriving"
+            "the browser saw a response but no body record is indexed: not a content capture session, still arriving, or answered by Shields itself"
         }
         "memory_cache" => "reused from Blink's memory cache: no request was made",
         "service_worker" => {

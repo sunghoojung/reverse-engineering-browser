@@ -36,6 +36,11 @@ struct LiveSessionOptions: Equatable {
   // debugger: never saved, never read from the app's environment, and dropped
   // by Start Again. It needs Content capture and the options it implies.
   var completeRecording = false
+  // Light recording (SAFETY.md): the experiment that keeps request content and
+  // what comes into the page's code from outside, and none of its steps, which
+  // a replay adds later. It takes no Wasm samples, and never runs beside a
+  // complete recording. Held for one session in the same way.
+  var lightRecording = false
   // Content-mode capture: a Metadata session records neither.
   var canvasImages = true
   var invocationDigests = true
@@ -58,8 +63,9 @@ struct LiveSessionOptions: Equatable {
   // panel and Settings both show (session_panel.js, SettingsWindow.swift).
   // The pausing debugger has no switch: an inherited REB_NATIVE_DEBUGGER would
   // turn the experiment on for the automatic launch with no panel on screen
-  // (SAFETY.md), so only the panel turns it on, for one session. Complete
-  // recording is held the same way for the same reason (REB_COMPLETE_RECORDING).
+  // (SAFETY.md), so only the panel turns it on, for one session. The two
+  // recordings are held the same way for the same reason
+  // (REB_LIGHT_RECORDING, REB_COMPLETE_RECORDING).
   private static let fields: [(key: String, path: WritableKeyPath<LiveSessionOptions, Bool>, seed: String?, title: String)] = [
     ("fresh_profile", \.freshProfile, "REB_FRESH_PROFILE", "Fresh profile"),
     ("shields_lists", \.shieldsLists, nil, "Shields filter lists"),
@@ -69,6 +75,7 @@ struct LiveSessionOptions: Equatable {
     ("wasm_every_record", \.wasmEveryRecord, "REB_NATIVE_WASM_EVERY_RECORD", "Every Wasm record"),
     ("ignore_debugger_statements", \.ignoreDebuggerStatements, "REB_NATIVE_QUIET_MODE", "Ignore debugger statements"),
     ("native_debugger", \.nativeDebugger, nil, "Pausing debugger (experiment)"),
+    ("light_recording", \.lightRecording, nil, "Light recording (experiment)"),
     ("complete_recording", \.completeRecording, nil, "Complete recording (experiment)"),
     ("canvas_images", \.canvasImages, "REB_CAPTURE_CANVAS_IMAGES", "Canvas images"),
     ("invocation_digests", \.invocationDigests, "REB_NATIVE_JS_INVOCATION_DIGESTS", "Record settled-value digests"),
@@ -185,6 +192,12 @@ struct LiveSessionOptions: Equatable {
     if options.completeRecording, !options.requestStacks {
       return .failure(Refusal(message: "Complete recording keeps request stacks, so they cannot be off."))
     }
+    if options.completeRecording, options.lightRecording {
+      return .failure(Refusal(message: "Light and complete recording are two recordings of one session. Choose one."))
+    }
+    if options.lightRecording, options.wasmDispatch || options.wasmEveryRecord {
+      return .failure(Refusal(message: "Light recording takes no Wasm samples, so Wasm dispatch sampling cannot be on."))
+    }
     return .success(options)
   }
 
@@ -208,46 +221,46 @@ struct LiveSessionOptions: Equatable {
   // What complete recording keeps on, whatever was chosen for them
   // (session_panel.js).
   private static let impliedByComplete = ["request_stacks"]
-  // Under complete recording the Wasm switches say whether to sample beside the
-  // recording, and the panel sends dispatch sampling off when nothing asked, so
-  // neither is a choice about later sessions.
-  private static let heldForComplete = impliedByComplete + ["wasm_dispatch", "wasm_every_record"]
+  // Under a recording the Wasm switches say whether to sample beside it, and
+  // the panel sends them off when nothing asked, so neither is a choice about
+  // later sessions.
+  private static let samplers = ["wasm_dispatch", "wasm_every_record"]
 
   // What a start leaves as the choice for later sessions. The pausing debugger
-  // and complete recording hold for that session only, and so does what a
-  // complete recording turned on or off: `previous` still says what was chosen.
+  // and the recordings hold for that session only, and so does what a
+  // recording turned on or off: `previous` still says what was chosen.
   func afterStart(previous: LiveSessionOptions) -> LiveSessionOptions {
     var kept = self
-    if completeRecording {
-      for key in Self.heldForComplete {
-        if let value = previous.value(key) { kept.set(key, value) }
-      }
+    let heldForRecording = completeRecording ? Self.impliedByComplete + Self.samplers : lightRecording ? Self.samplers : []
+    for key in heldForRecording {
+      if let value = previous.value(key) { kept.set(key, value) }
     }
     kept.nativeDebugger = false
     kept.completeRecording = false
+    kept.lightRecording = false
     return kept
   }
 
   // A Retry repeats a start that never ran, so it keeps every choice. Start
   // Again after a session that ran starts a new one, and the pausing debugger
-  // and complete recording experiments hold only for the session they were
-  // chosen for.
+  // and recording experiments hold only for the session they were chosen for.
   func retried(afterStartup: Bool) -> LiveSessionOptions {
     var options = self
     if afterStartup {
       options.nativeDebugger = false
       options.completeRecording = false
+      options.lightRecording = false
     }
     return options
   }
 
-  // Fresh profile and the filter lists are choices for this app run and the two
+  // Fresh profile and the filter lists are choices for this app run and the
   // experiments for one session, so none is saved. Saved, the first would start
   // every later run's automatic session signed out, and the others would block
   // scripts or turn an experiment on with no panel on screen to show it was
   // chosen (SAFETY.md).
   private static let savedFields = fields.filter {
-    !["fresh_profile", "shields_lists", "native_debugger", "complete_recording"].contains($0.key)
+    !["fresh_profile", "shields_lists", "native_debugger", "light_recording", "complete_recording"].contains($0.key)
   }
 
   var stored: [String: Bool] {
@@ -283,8 +296,9 @@ struct LiveSessionOptions: Equatable {
     // refuses the start.
     let stacks = (requestStacks && allows(1280)) || completeRecording
     // Wasm dispatch needs VM (512) and Artifact (1024). A complete recording
-    // holds every branch, so there only "Every Wasm record" asks for samples.
-    let wasm = completeRecording ? wasmEveryRecord : wasmDispatch && allows(1536)
+    // holds every branch, so there only "Every Wasm record" asks for samples,
+    // and a light one takes none, which the launcher checks.
+    let wasm = completeRecording ? wasmEveryRecord : !lightRecording && wasmDispatch && allows(1536)
     let everyRecord = wasm && wasmEveryRecord
     var switches = [
       "REB_FRESH_PROFILE": on(freshProfile),
@@ -297,9 +311,7 @@ struct LiveSessionOptions: Equatable {
       "REB_NATIVE_QUIET_MODE": on(ignoreDebuggerStatements),
       "REB_NATIVE_DEBUGGER": on(nativeDebugger),
       "REB_COMPLETE_RECORDING": on(completeRecording),
-      // The panel does not offer light recording, so an inherited switch must
-      // not start one with nothing on screen that says so.
-      "REB_LIGHT_RECORDING": "0",
+      "REB_LIGHT_RECORDING": on(lightRecording),
       "REB_CONSOLE_DOCUMENT_START": on(documentStart),
       "REB_CAPTURE_BROWSER_INTERNAL": on(browserInternal),
       "REB_CAPTURE_EXTENSION_TRAFFIC": on(extensionTraffic),
@@ -310,6 +322,14 @@ struct LiveSessionOptions: Equatable {
     if everyRecord {
       switches["REB_NATIVE_WASM_SAMPLES_PER_FUNCTION"] = ""
       switches["REB_NATIVE_WASM_SAMPLES_PER_INDIRECT_SITE"] = ""
+    }
+    // Nor does a light recording take any inherited choice of what to sample.
+    if lightRecording {
+      for name in [
+        "SAMPLES_PER_FUNCTION", "SAMPLES_PER_INDIRECT_SITE", "FUNCTION_ALLOW", "FUNCTION_DENY", "MODULE_ALLOWLIST",
+      ] {
+        switches["REB_NATIVE_WASM_\(name)"] = ""
+      }
     }
     return switches
   }

@@ -38,7 +38,8 @@ mod view;
 
 pub use query::RequestQuery;
 pub(crate) use records::{
-    decode_target, network_target, response_metadata, reuse_host, scheme_name,
+    UNKNOWN_SCHEME, decode_target, network_target, response_metadata, reuse_host, scheme_name,
+    spelled_scheme,
 };
 pub(crate) use selection::{Socket, SocketQuery};
 pub use shared::SharedIndex;
@@ -55,7 +56,7 @@ pub const SIDECAR_SUFFIX: &str = ".requests-v2";
 const LEGACY_SUFFIX: &str = ".requests-v1";
 const FORMAT: &str = "reb-request-index-v2";
 /// The index's row layout; an index of another layout is rebuilt from byte 0.
-const LAYOUT: &str = "reb-request-index-v2/12";
+const LAYOUT: &str = "reb-request-index-v2/13";
 const RECORD_BYTES: usize = 4096;
 /// How long a read folds new records before it answers from what is indexed.
 /// The backend's indexer folds the rest in the background, so a long store
@@ -192,6 +193,17 @@ struct Child {
     target: Option<Target>,
 }
 
+/// What the page received of a request a service worker handled, as the
+/// renderer's completion says it (protocol/native-network-v3.md).
+#[derive(Clone, Serialize, Deserialize)]
+struct WorkerAnswer {
+    failed: bool,
+    code: i64,
+    error: i64,
+    /// It was a redirect, and nothing asked for its target.
+    redirected: bool,
+}
+
 /// A request's folded state. It is stored without the fields that hold
 /// their default (`encode`), which `#[serde(default)]` restores.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -246,9 +258,8 @@ struct Row {
     redirects: Option<Redirects>,
     /// The target names only a scheme (`data:`); its child then gives the URL.
     scheme_only: bool,
-    /// A renderer completion with from_service_worker: what the page received,
-    /// as failed, status code and error (protocol/native-network-v3.md).
-    worker_answer: Option<(bool, i64, i64)>,
+    /// A renderer completion with from_service_worker.
+    worker_answer: Option<WorkerAnswer>,
     /// `response` is what a service worker answered with.
     worker_response: bool,
     /// A record of the row carries a BrowserContext: the browser proxy saw it.
@@ -264,6 +275,8 @@ struct Row {
     renderer: bool,
     worker_started: bool,
     main_frame: bool,
+    /// Its loader was asked for a script, whatever the answer says it is.
+    script: bool,
     /// The newest nonzero envelope scheme class (protocol/native-network-v3.md).
     scheme_class: u8,
     /// The renderer's request_initiator_stack state, or 0.

@@ -403,3 +403,49 @@ fn more_response_bodies(store: &mut Store) {
     // A version 1 reuse names no source.
     reuse_of(store, 9, b"src.example.test", None);
 }
+/// Answers without a body record, by who asked for them and what they said they
+/// were: `(renderer request, ResourceType, payload, case)`. The browser keeps a
+/// script or a module as an artifact of its own, whoever asked for it.
+pub(super) const WITHOUT_RECORD: [(u64, i64, &str, &str); 9] = [
+    // What a loader reads with fetch and evaluates itself.
+    (1, 13, "text/javascript; protocol=h2", "source_artifact"),
+    (2, 13, "application/wasm; protocol=h2", "source_artifact"),
+    (3, 13, "Text/JScript; charset=utf-8", "source_artifact"),
+    // A script is one whatever its server calls it.
+    (4, 3, "text/plain; protocol=h2", "source_artifact"),
+    (
+        5,
+        0,
+        "application/x-javascript; protocol=h2",
+        "source_artifact",
+    ),
+    // Any other answer has a body record in a session that keeps bodies.
+    (6, 13, "text/plain; protocol=h2", "no_record"),
+    (7, 10, "text/plain; protocol=h2", "no_record"),
+    // Shields' own answer never reaches what stores scripts.
+    (8, 3, "synthetic_shields; text/javascript", "no_record"),
+    (9, 13, "synthetic_shields; text/javascript", "no_record"),
+];
+/// Renderer 65 asked for each of `WITHOUT_RECORD`.
+pub(super) fn without_record(store: &mut Store) {
+    for (request, resource, payload, _) in WITHOUT_RECORD {
+        let joined = json!({"tab_id": 3, "browser_context_id_high": "5", "browser_context_id_low": "6",
+            "initiator_process_id": 65, "initiator_request_id": request});
+        let id = 1100 + request;
+        store.push(
+            7,
+            id,
+            "request_started",
+            b"GET sources.example.test",
+            merge(joined.clone(), json!({"resource_type": resource})),
+        );
+        store.push(
+            7,
+            id,
+            "response_started",
+            payload.as_bytes(),
+            merge(joined.clone(), json!({"status_code": 200})),
+        );
+        store.push(7, id, "request_completed", b"completed", joined);
+    }
+}

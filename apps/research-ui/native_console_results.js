@@ -227,7 +227,8 @@ function createNativeConsoleResults(ctx) {
         if (!current()) return;
         const result = await runtime({operation: 'await', handle: value.handle}, scope.target, true, scope.session, scope.generation);
         if (!result || !current()) return;
-        if (result.status === 'pending') { polling = true; setTimeout(tick, delay()); return; }
+        // One that gave way to a command, or was refused, was never asked.
+        if (['pending', 'gave_way', 'refused'].includes(result.status)) { polling = true; setTimeout(tick, delay()); return; }
         const settled = document.createElement('div'); settled.className = 'native-console-value';
         if (result.value) { renderValue(settled, result.value, scope); const row = container.closest('article'); row.dataset.status = result.status; row.dataset.level = result.status === 'ok' ? 'result' : 'error'; }
         else appendText(settled, result.text || 'Await stopped');

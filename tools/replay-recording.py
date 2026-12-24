@@ -29,6 +29,12 @@ replay (`replay=<number>`), marks every such answer, and never takes it for the
 recording. Evidence packages leave it out, and `capture clear` removes it with the
 recording.
 
+A run without a verdict stays, with what the program printed in program.log, and so
+does one that the program refused. With --discard-failed their folders go, as they
+hold nothing of the page's run. With --owner-pid the run ends when that process is not
+the parent any more, so that a program that was killed leaves no replay behind, and the
+first line printed is the folder, so that the owner can remove it when this is killed.
+
 The exit code is the program's: 0 matched, 3 left the recording, 4 refused,
 5 matched what a recording that is not whole holds, 2 could not start, and 1
 when the program failed or was stopped. Of several streams it is the worst one's.
@@ -50,11 +56,12 @@ import time
 
 FOLDER = "recording-replays"
 LOCK = "recorder.lock"
-VERDICTS = {0: "matched", 3: "left", 4: "refused", 5: "matched_incomplete"}
+REFUSED = 4
+VERDICTS = {0: "matched", 3: "left", REFUSED: "refused", 5: "matched_incomplete"}
 CANNOT_START = 2
 FAILED = 1
 # The exit codes from the worst to the best, for a run of several streams.
-WORST_FIRST = (FAILED, 3, 4, CANNOT_START, 5, 0)
+WORST_FIRST = (FAILED, 3, REFUSED, CANNOT_START, 5, 0)
 THREADS = {1: "main thread", 2: "dedicated worker", 3: "shared worker", 4: "service worker", 5: "worklet",
            6: "audio worklet"}
 # The global each kind of thread has, as its dump names it, and the file in which
@@ -78,6 +85,8 @@ ENDINGS = ("stream_end", "process_exit", "neither")
 # Enough for every reason reb-recording-verify has for what the browser said.
 MOST_REASONS = 8
 MOST_REASON = 300
+# V8's own data, which the browser's build leaves beside the program.
+PROGRAM_DATA = ("icudtl.dat", "snapshot_blob.bin")
 # What run.json repeats of the program's report.
 MOST_WHY = 2000
 OLDER = ("this program is older than the browser that made the recording, and the reb-replay built with that "
@@ -136,22 +145,20 @@ def rules(kind, paths):
 def darwin_profile(program, recording, out):
     """A sandbox that denies everything a replay does not need.
 
-    The program may read itself and what lies beside it, the recording and its own
-    folder, and the system's libraries. It may write its own folder, signal
-    itself, and nothing else: no network, no other process, no other file."""
-    home = Path.home().resolve()
-    if home.is_relative_to(program.parent):
-        raise Refused(f"{program.parent} holds the home folder, which the program would then read; "
-                      "put the program in a folder of its own")
-    readable = [program.parent, recording, out]
-    ancestors = sorted({str(parent) for path in readable for parent in path.parents})
+    The program may read itself and the two files it was built with, the recording and
+    its own folder, and the system's libraries. It may write its own folder, signal
+    itself, and nothing else: no network, no other process, no other file. What else
+    stands beside the program is not its business: it may stand among downloads."""
+    readable = [recording, out]
+    files = [program, *(program.with_name(name) for name in PROGRAM_DATA)]
+    ancestors = sorted({str(parent) for path in [*files, *readable] for parent in path.parents})
     system = rules("subpath", ["/usr/lib", "/System"])
     return (f"(version 1)(deny default)"
             f"(allow process-exec (literal {quoted(program)}))"
             f"(allow file-read* {rules('literal', ['/', '/dev/null', '/dev/random', '/dev/urandom'])}{system})"
             # The data volume is also reachable under /System.
             f"(deny file-read* {rules('subpath', ['/System/Volumes/Data'])})"
-            f"(allow file-read* {rules('subpath', readable)})"
+            f"(allow file-read* {rules('subpath', readable)}{rules('literal', files)})"
             f"(allow file-read-metadata {rules('literal', ancestors)})"
             f"(allow file-map-executable (literal {quoted(program)}){system})"
             f"(allow file-write* (subpath {quoted(out)})(literal \"/dev/null\"))"
@@ -163,8 +170,8 @@ def isolated(command, recording, out):
     if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists():
         profile = darwin_profile(Path(command[0]), recording, out)
         return (["/usr/bin/sandbox-exec", "-p", profile, *command],
-                "sandbox-exec: no network; reads its own folders and the system's libraries; "
-                "writes its own folder; signals itself only")
+                "sandbox-exec: no network; reads the recording, its own files and folder, and the system's "
+                "libraries; writes its own folder; signals itself only")
     if sys.platform.startswith("linux") and shutil.which("unshare"):
         prefix = ["unshare", "--user", "--map-root-user", "--net"]
         if subprocess.run([*prefix, "true"], capture_output=True, check=False).returncode == 0:
@@ -416,7 +423,7 @@ def raise_it(error):
     raise error
 
 
-def watched(run, log, folder, seconds):
+def watched(run, log, folder, seconds, owner=None):
     """Runs the program to its end: (its exit code, why it was stopped)."""
     # The page's own code is what runs, so it gets nothing of this process: no
     # variable, no input, no open file.
@@ -428,6 +435,8 @@ def watched(run, log, folder, seconds):
             try:
                 return program.wait(LOOK_EVERY), None
             except subprocess.TimeoutExpired:
+                if owner is not None and os.getppid() != owner:
+                    return None, "stopped when the program that asked for it was gone"
                 if time.monotonic() > until:
                     return None, f"stopped after {seconds} seconds"
                 if shutil.disk_usage(folder).free < RESERVE:
@@ -530,14 +539,28 @@ class Run:
 
     def replay(self, stream, kind):
         """Replays one stream into a folder of its own: (exit code, what the program
-        says, how it was isolated, the folder)."""
+        says, how it was isolated, the folder when it is kept)."""
         inputs = self.inputs_for(kind)
         needed = recorded_bytes(self.recording, stream) + RESERVE
         if shutil.disk_usage(self.session).free < needed:
             raise Refused(f"a replay needs {needed // MIB} MiB of free disk, its reserve included")
         folder = new_folder(self.session / FOLDER)
-        for name, data in inputs.items():
-            write_new(folder / f"input-{name}.json", data)
+        kept = not self.options.discard_failed
+        try:
+            if self.options.owner_pid is not None:
+                # Whoever waits for this can then remove it when this is killed.
+                print(folder, flush=True)
+            for name, data in inputs.items():
+                write_new(folder / f"input-{name}.json", data)
+            code, said, isolation = self.run(stream, kind, inputs, folder)
+            kept = kept or code not in (FAILED, CANNOT_START, REFUSED)
+        finally:
+            # After an interrupt too: what was asked to stop has no verdict.
+            if not kept:
+                shutil.rmtree(folder, ignore_errors=True)
+        return code, said, isolation, folder if kept else None
+
+    def run(self, stream, kind, inputs, folder):
         run, isolation = isolated(self.command(stream, inputs, folder), self.recording, folder)
         began = time.time()
         # The folder is held from before the program runs, so that what is read
@@ -545,7 +568,7 @@ class Run:
         held_folder = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             with open(folder / "program.log", "x+b") as log:
-                code, problem = watched(run, log, folder, self.options.seconds)
+                code, problem = watched(run, log, folder, self.options.seconds, self.options.owner_pid)
                 said = printable(tail(log, MOST_LOG))
             verdict, report = VERDICTS.get(code), {}
             if verdict is not None:
@@ -599,7 +622,7 @@ class Run:
             code, said = CANNOT_START if code == CANNOT_START else FAILED, f"The replay failed: {problem}"
         if self.values is not None:
             said += self.values.told(report, made, self.options.stream is not None)
-        return code, said, isolation, folder
+        return code, said, isolation
 
 
 def replay(options):
@@ -612,7 +635,9 @@ def replay(options):
             raise Refused(f"the recording has no stream {options.stream}: it has "
                           f"{', '.join(map(str, streams))}" if streams else "the recording has no stream")
         code, said, isolation, folder = run.replay(options.stream, streams[options.stream])
-    print(f"{said}\nisolation: {isolation}\n{folder}")
+    print(f"{said}\nisolation: {isolation}")
+    if folder:
+        print(folder)
     return code
 
 
@@ -655,6 +680,8 @@ def main(arguments=None):
     parser.add_argument("--values", type=Path)
     parser.add_argument("--v8-flags")
     parser.add_argument("--seconds", type=positive, default=3600)
+    parser.add_argument("--owner-pid", type=positive)
+    parser.add_argument("--discard-failed", action="store_true")
     options = parser.parse_args(arguments)
     os.umask(0o077)
     try:

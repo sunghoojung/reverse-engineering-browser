@@ -40,7 +40,8 @@ headers=(
   base/task/single_thread_task_runner.h base/task/single_thread_task_runner_thread_mode.h
   base/task/thread_pool.h base/threading/platform_thread.h base/time/time.h base/timer/timer.h
   base/unguessable_token.h base/values.h
-  content/public/browser/browser_thread.h content/public/browser/render_frame_host.h
+  content/public/browser/browser_thread.h content/public/browser/global_routing_id.h
+  content/public/browser/render_frame_host.h
   content/public/browser/render_process_host.h content/public/browser/web_contents.h
   content/public/browser/web_contents_observer.h
   content/public/renderer/render_frame.h content/public/renderer/render_frame_observer.h

@@ -594,6 +594,9 @@ QuickJS compiled to WebAssembly with 16 MiB of memory.
 `tools/named_replay_checks.py` those of the places with `names`. Each compares every
 value with what the page logged itself, for a complete and a light recording of it.
 
+Origin Trace writes such recipes itself and works out which of the values are the
+registers, the stack and the memory: [the states of a guest VM](vm-states-v1.md).
+
 ## Beside the session
 
 `tools/replay-recording.py` runs the program on a session's recording: on every
@@ -601,7 +604,7 @@ stream, one after the other, or on the one `--stream` names.
 
 ```sh
 python3 tools/replay-recording.py --session "$SESSION" --program "$REPLAY" \
-  --global window.json --worker-global worker.json --confirm-offline-execution
+  --global full.json --worker-global worker.json --confirm-offline-execution
 ```
 
 It prints one line for each stream, with the folder of that replay below it, and
@@ -612,6 +615,17 @@ global is another than the page's. Give it once for each kind the page has: dedi
 shared and service workers and audio worklets each have a global of their own. The tool
 reads in every dump whose global it is and picks the one for the thread. A stream of a
 kind that no given dump fits is refused, and the reason names the file to make.
+
+A replay without a verdict stays, with `program.log`, for whoever looks into why, and
+so does one that the program refused. `--discard-failed` removes both. `--owner-pid`
+ends the run when that process is no longer its parent: a caller that is killed leaves
+no program running. It also prints the folder first, so that the caller can remove it
+when the launcher is the one that was killed. The backend passes both.
+
+On macOS the program can read the recording, its own folder, itself, and the two files
+of V8 that the browser's build leaves beside it, `icudtl.dat` and `snapshot_blob.bin`.
+It needs these: without them it refuses the recording. Nothing else that stands beside
+it can be read, so it may stand in any folder.
 
 With `--values` it also prints how often each place was read and where, or why it was
 not, how many states come after the last thing that agreed, and which places no stream

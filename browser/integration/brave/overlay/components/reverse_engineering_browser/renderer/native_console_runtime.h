@@ -41,10 +41,13 @@ class NativeConsoleRuntime final {
                std::u16string_view stack,
                unsigned line,
                int level);
+  // `took_messages` is set when the answer holds page messages that are no
+  // longer kept here, so that it is never dropped for a Stop.
   std::string Run(v8::Isolate* isolate,
                   v8::Local<v8::Context> context,
                   blink::WebLocalFrame* frame,
-                  const std::string& command);
+                  const std::string& command,
+                  bool& took_messages);
   // Disarms the rules the Console armed on this document,
   // protocol/native-debugger-observation-v1.md.
   void Unwatch();

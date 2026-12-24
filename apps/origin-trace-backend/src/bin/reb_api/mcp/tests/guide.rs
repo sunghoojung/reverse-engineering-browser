@@ -25,6 +25,7 @@ fn instructions_name_only_real_tools() {
         "target_id",
         "confirm_live",
         "session_id",
+        "confirm_offline_execution",
         "connect_live",
         "stale_target",
         "arm_document_start",
@@ -121,6 +122,7 @@ fn instructions_name_only_real_tools() {
         "dependency_unavailable",
         "complete_with_named_exclusions",
         "mcp_page",
+        "mcp_next",
         "next_part",
     ];
     let full = Admission::for_level(&spec, "full").unwrap();

@@ -158,7 +158,7 @@ impl App {
     }
 
     /// The session folder the recording sits in: the event store's own.
-    fn session_folder(&self) -> Result<PathBuf> {
+    pub(super) fn session_folder(&self) -> Result<PathBuf> {
         self.options
             .store
             .parent()
@@ -256,7 +256,7 @@ impl App {
 
     /// One more pause of a read that waits for an index. The first takes the
     /// slot it shares with the event waits: an index that is there needs none.
-    async fn keep_waiting(
+    pub(super) async fn keep_waiting(
         &self,
         slot: &mut Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> Result<()> {

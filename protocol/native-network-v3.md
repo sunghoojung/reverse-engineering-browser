@@ -114,6 +114,14 @@ completion below does too. It is one byte
 of metadata, so metadata-only sessions can tell a browser-internal row from a
 web row whose path was not captured.
 
+The payload of a start or a redirect, `METHOD host`, spells out a scheme that
+nothing else in the record says: `GET ftp://host`, or `GET myapp:` for a URL
+without a host. A start does so in class 15 only. A `request_redirected`, which has no
+class, does so for every target but an `http`, `https`, `ws` or `wss` one, whose
+scheme its `request_target` child names. An earlier browser left it out, so there
+a redirect to a URL without a host is `GET ` alone. Readers show `unknown:` for
+that, and `other:` for a start of class 15 without a name.
+
 ### Browser-internal exclusion
 
 Browser-internal evidence is not recorded by default, and every exclusion is
@@ -273,6 +281,11 @@ sent no response (`kSentBody`), has not ended the request already
 - Its `URLLoader` pipe closing (the page cancelled or went away):
   `request_failed` with `ERR_ABORTED`.
 
+Either way the worker may have answered with a redirect that nothing followed,
+as a page that fetches with `redirect: "manual"` does not. The end then has the
+redirect's status and the payload `failed; redirect_not_followed`
+([redirects that are not followed](#redirects-that-are-not-followed)).
+
 Requests the loader hands to the network (fallback, a lost controller) are
 finished by the browser proxy, so the loader records nothing for them.
 
@@ -304,7 +317,8 @@ start whose ID is a multiple of 1,024 away replaces a slot. Each slot is a
 Boehm-style sequence lock with atomic fields: a reader keeps only a copy that
 no writer touched. The end then emits, from the loader's thread, the same
 records as above: a `request_target` child in content sessions and the
-completion, with the start's frame, flags `from_service_worker` and status 0.
+completion, with the start's frame, flags `from_service_worker` and status 0, or
+that of a redirect nothing followed.
 
 A slot that holds another start of the same configuration, or that a writer is
 filling, loses that end: the renderer emits a `gap` of category `network` and
@@ -1069,6 +1083,10 @@ response from the network:
   Sources and a `script_compiled` record finds it; any other body is a
   `response_body` in a session with request content.
 
+A redirect the worker answers with is handed over when the request ends there,
+with nothing having asked for its target. Its body record is `redirected`, as one
+of the network's is: nothing read the body.
+
 The page never waits for this copy:
 
 - A body the worker's renderer sends as a Blob (text, a buffer, a Blob, Cache
@@ -1118,7 +1136,7 @@ request stack of payload version 4), and otherwise counted as
 `worker_race_undecided`, unproven. Not covered are a
 navigation a worker answers
 ([why](#service-worker-answers-the-browser-proxy-never-sees)) and a redirect a
-worker answers with, whose target's answer is recorded.
+worker answers with and the page follows, whose target's answer is recorded.
 
 `make native-probe-admission-check` drives the renderer's copy: room, a browser
 that stopped reading, no pipe, a replaced start. `make
@@ -1148,11 +1166,15 @@ with `OnCorsPreflightRequest`, `OnCorsPreflightResponse` and
   `response_started` with the status, protocol and address.
 - One end. `request_completed` says only that the server answered: a refusal the
   CORS check found in that answer fails the asking request, not the preflight.
-  `request_failed` has the net error (a redirected preflight ends with
-  `ERR_INVALID_REDIRECT` and no response). When the asking request ended and
-  no end arrived for two seconds, the preflight ends as `proxy_destroyed`.
+  `request_failed` has the net error. A redirected preflight ends with
+  `ERR_INVALID_REDIRECT` and has no `response_started`: its row takes the
+  redirect's status from the `network` response block
+  ([redirects that are not followed](#redirects-that-are-not-followed)). When
+  the asking request ended and no end arrived for two seconds, the preflight
+  ends as `proxy_destroyed`.
 - No `response_body`: the network service drops the body unread, and the row's
-  body case is `preflight`. An older browser recorded none of this.
+  body case is `preflight`, or `redirected` for a redirected one. An older
+  browser recorded none of this.
 
 A preflight sent for a service worker's request, which has no tab of its own,
 is linked like that worker's script fetch: by a `request_tab_link` to the
@@ -1224,29 +1246,38 @@ request says that it was never asked for:
   for its target (Brave patch `0032`). It is set where the redirect is recorded
   and cleared where the target is asked for, so it says what the browser did, not
   why. The error code is the one the browser ended the request with: mostly -3,
-  -2 for a `keepalive` request, -20 from Shields, -311 for a scheme.
+  -2 for a `keepalive` request, -20 from Shields.
+  With `redirect: "manual"` the loader of a `keepalive` request does go on, and
+  the network service refuses that without asking anybody, so the proxy marks it too.
 - `redirect_handoff` says it by itself: that loader never follows the redirect it
   hands over. Another loader that goes on with it has a `request_started` of its own.
 - A redirect the network service refuses itself reaches the proxy only as an
-  error: -310 past the 20th redirect, -303 for a `Location` that is no URL, -2 for
-  one with a user name or password that CORS forbids. It has no
+  error: -310 past the 20th redirect, -303 for a `Location` that is no URL, -311
+  for one of a scheme a page may not be sent to (`file:`, `data:`, `chrome:`), -2
+  for one with a user name or password that CORS forbids. It has no
   `request_redirected`, and its status and target are those of the `network`
   response block of that hop. Chromium reports no block for the first two, so
   Chromium patch `0083` has the network service report it to the capture alone,
-  which it knows by the `reb-` ID; a request that DevTools gave an ID stays
-  without one.
-- A target of a scheme a page may not be sent to (`file:`, `data:`, `chrome:`) is
-  refused by the proxy with -311. Since patch `0032` its redirect is recorded first.
+  which it knows by the `reb-` ID. A navigation the page started has the ID its
+  stack was noted under, which begins with `reb-` too. A request that DevTools
+  gave an ID stays without one.
+- The proxy refuses a scheme with -311 too, where the network service let it
+  through. It records that redirect first, and marks it as above.
+- A redirect a [service worker answered with](#what-a-service-worker-answers)
+  never reaches the proxy. The renderer's end of the request marks it (Chromium
+  patch `0080`) and has its status. It too has no `request_redirected`: the
+  `location` header of the worker's answer says where it went.
 
 The row is then the request that was made: the method, host and path of the last
 hop that was asked for, with the redirect's own status. The request index field
 `unfollowed_redirect` names where it went, `{path, url_truncated}` as the row's own
-fields do, with a null `path` when only the network service knew it. Such a row
-is `failed` only when the redirect was refused with an error of its own: -3, and
--2 for a redirect the browser recorded, are how it ends a request whose redirect
-nobody wanted. Traffic, `get_requests`, its search and filters, the HAR archive
-and the Backend map read the same row. A target that was asked for and failed (a
-closed port, or a blocked one, -312) is a request, and the row is its own.
+fields do, with a null `path` when only the network service or a service worker
+knew it. Such a row is `failed` only when the redirect was refused with an error
+of its own: -3, and -2 for a redirect the browser recorded, are how it ends a
+request whose redirect nobody wanted. Traffic, `get_requests`, its search and
+filters, the HAR archive and the Backend map read the same row. A target that was
+asked for and failed (a closed port, or a blocked one, -312) is a request, and
+the row is its own.
 
 A browser before these patches marks nothing, so a redirect that was not followed
 still shows as a request to its target there, `cancelled_before_response` or
@@ -1389,13 +1420,20 @@ are kept, as those of any other body are, and the manifest record has a
 | none | `accepted` | Was whole |
 | `aborted` | `aborted` | Broke off: any error but the next, such as `ERR_CONTENT_LENGTH_MISMATCH` (-354) or `ERR_INCOMPLETE_CHUNKED_ENCODING` (-355) |
 | `cancelled` | `cancelled` | Was stopped: `ERR_ABORTED`, or the page let go of it |
-| `unobserved` | `completion_unobserved` | Had no end ten seconds after its last byte, or when the capture ended |
+| `unobserved` | `completion_unobserved` | Had no end ten seconds after its last byte, or was still arriving when the capture ended |
 
-This holds for a classic script, a module, a worker's script, `importScripts`
-and a module compiled from a response, whether the network or a service worker
-answered. The bytes may be only the start of the file: a chunked answer can
-break off after its last byte. A capture that ends keeps the scripts that wait
-for their end, as it keeps every open body.
+This holds for a classic script, a module, a worker's script, `importScripts`, a
+module compiled from a response and a script or module read with `fetch` or XHR,
+whether the network or a service worker answered. The bytes may be only the
+start of the file: a chunked answer can break off after its last byte.
+
+A capture that ends, or starts anew with another configuration, keeps every
+script and module that is still open with what arrived of it, as it keeps every
+open body: `unobserved`, unless its request had failed before. Its record is
+`capture_ended_before_acknowledgment`, for the receiver's answer comes after the
+last one, and the manifest says what it holds. A browser up to v0.6.1 throws
+away one that is still arriving then; the same record names it, and the manifest
+does not hold it.
 
 Traffic says it under Response, Sources above the code, in the status bar and
 in the file tree. The artifact list, a page of its text, a search's `files` and
@@ -1646,9 +1684,9 @@ see; else in this order:
 | Case | The request |
 | --- | --- |
 | `websocket` | Is a [WebSocket](native-websocket-v1.md), which has no response body whatever its state: its messages are in its log |
-| `source_artifact` | A script or Wasm response: kinds 1 and 2 are its body, which say themselves that they were [cut short](#scripts-and-modules-cut-short) |
 | `preflight` | Is a [CORS preflight](#cors-preflights) with a response: the network service reads its status and headers and drops any body |
-| `no_record` | Has a response but no body record: a metadata session, a body still arriving, or a record outside what was read |
+| `source_artifact` | Is one the browser keeps as a script or a module: its loader asked for a script (`resource_type` 3), or its MIME type is Wasm or one of JavaScript, whoever asked, so also what `fetch` or XHR read. Kinds 1 and 2 are its body, which say themselves that they were [cut short](#scripts-and-modules-cut-short) |
+| `no_record` | Has a response but no body record: a metadata session, a body still arriving, a record outside what was read, or [Shields' own answer](#what-shields-did), which is stored nowhere |
 | `memory_cache` | Is a `memory_cache_reuse`: Blink answered from a resource it held and made no request |
 | `service_worker` | Ended with a renderer completion flagged `from_service_worker`, and [the worker's answer](#what-a-service-worker-answers) has no record |
 | `redirected` | Was answered with a [redirect that nothing followed](#redirects-that-are-not-followed), whose body Chromium discards |
@@ -3377,11 +3415,12 @@ state 1, 4 or 5 and its stack artifact, creator this record. Then:
 The renderer's sequence travels in `BeginNavigationParams`
 (`[MinVersion=1] reb_initiator_stack_sequence`). The navigation loader passes
 it, with the initiator's OS process ID, to `common/native_navigation_initiator_hook.h`
-keyed by the navigation's DevTools ID, which it then assigns to the request
-when DevTools has not. When the browser records that navigation's
-`request_started`, it emits this child: same session, process, thread, tab,
-frame, request ID, BrowserContext and initiator fields, `parent_event_id` the
-start's sequence. Payload 128 bytes:
+keyed by the request's DevTools ID. When DevTools gave none, the loader makes one,
+`reb-` and the navigation's DevTools token (Chromium patch `0083`; the token alone
+up to v0.6.1), and assigns it to the request. When the browser records that
+navigation's `request_started`, it emits this child: same session, process,
+thread, tab, frame, request ID, BrowserContext and initiator fields,
+`parent_event_id` the start's sequence. Payload 128 bytes:
 
 | Offset | Size | Field |
 | ---: | ---: | --- |

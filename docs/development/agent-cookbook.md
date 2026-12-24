@@ -39,7 +39,7 @@ call the level does not list is refused with the level that does.
 | Read only | 1 to 12, 23, 28 to 31, 36, 38, and reading names in 26 |
 | Ask for actions, or Auto-approve (the same tools) | 13, 18 to 20, 25, saving names in 26 |
 | Full access, or `--allow-effects --allow-session-start` | 14 to 17 and 32 to 35, which act on a session the agent started |
-| Full access, or `--allow-content` | 21 and 22, the text search in 23, the screenshot and page text in 33, the handler source in 36, and the text of messages and scripts in 38; 27 needs `--allow-effects` too |
+| Full access, or `--allow-content` | 21 and 22, the text search in 23, the screenshot and page text in 33, the handler source in 36, and the text of messages and scripts in 38; 27 and 39 need `--allow-effects` too |
 
 24 is about Full access itself, and 37 gives each agent its own level.
 
@@ -1326,7 +1326,8 @@ is there. `reasons` says what is not.
 It records only what came into the page from outside and leaves the compilers on,
 so the page runs much closer to its own speed. It holds no steps: a session gets
 one mode or the other, and the step reads answer 409. The steps come from a later
-replay, which the researcher starts:
+replay. Recipe 39 starts one that also keeps the states of a guest VM. For the steps
+alone the researcher starts
 [`tools/replay-recording.py`](../product/replay-tool-v1.md#beside-the-session) plays
 every thread offline and says for each whether it was the same run.
 `list_recording_streams` then lists it under `replays`, and `get_recording_steps`,
@@ -1507,7 +1508,8 @@ can be there in part (`complete` false, `missing` null). For what came since, ca
 again with the last `resume_offset` as `offset`: it stands before the first
 message that was not whole, so that one comes once more, now whole. Keep one
 answer for each `direction` and `number`. `resume_offset` is null when the
-connection has ended.
+connection has ended. A message whose end never came then says
+`missing: unfinished`.
 
 Sizes, times and directions read at every level. What a message held, its text
 search (`q`) and close reasons need Full access; `get_websocket_message` and
@@ -1515,6 +1517,82 @@ search (`q`) and close reasons need Full access; `get_websocket_message` and
 message, search the scripts for a field name you saw in one, then lay the script
 out with `get_source_format` around that line. The frame of `get_request_stack`
 is where the connection was opened, and the handler is usually set beside it.
+
+## 39. Read the registers, the stack and the memory of a guest VM
+
+For a VM in JavaScript or in WebAssembly, on a page the researcher owns or is
+authorized to test. Record it with `"light_recording": true` (recipe 34), do what
+makes the VM run, and end the session with `session_action`. The connection then
+reads what the session stored, so have the recording played again there. A call that
+comes while the recording is still being closed and checked says to send it again.
+The replay runs the captured code offline and in a sandbox, so say so to the
+researcher before the first time.
+
+```text
+vm_state_action {"body": {"action": "start", "confirm_offline_execution": true}}
+get_vm_states {"wait_ms": 60000}
+```
+
+Ask again while `job.running` is true. `job.outcome` `followed` means there are
+states, in `job.replay` and `job.site`. `no_machine` and `no_dispatcher` are answers
+too, and are only given when every thread was searched: `job.looked_at` has the reason
+for each place, and `vm_state_action` with `dispatcher` follows any of them all the same
+(`not_reached` when no state could be kept there, and `job.error` says why). Pass the
+`stream` with the `dispatcher`: the ID of a place belongs to one thread. `failed` says in
+`job.error` which threads could not be searched and why, so do not report "no VM" for
+them. After `failed` and `stopped`, a `job.replay` holds the first steps of a VM that was
+found: `most_steps` of the site says how many. A new search that finds a VM replaces the
+replays of the ones before: take the number from its answer.
+`tools.missing` says when this computer has no replay program.
+
+Then ask what the VM is made of, and read its program and its run:
+
+```text
+get_vm_machine {"replay": "<replays[0].replay.number>"}
+get_vm_program {"replay": "<replays[0].replay.number>", "limit": 100}
+get_vm_steps {"replay": "<replays[0].replay.number>", "step": 0, "limit": 50}
+get_vm_state {"replay": "<replays[0].replay.number>", "step": 20}
+```
+
+Pass `site` when the replay has more than one VM. Read `note`, `verdict`, `sure` and
+`why` of `get_vm_machine` before you rely on a name such as "registers": they are found
+by how values behave. When the position is the wrong value, pass the ID of the right one as
+`position` with every read. When `other_offset` is not null, compare the program read
+with it as `operation_offset`, and keep the one whose operations make sense. The state
+at a step is what the VM held before that instruction ran; what the instruction did
+shows at the next step.
+
+`codes` has more than one row when the interpreter ran several programs, such as one for
+each function. Read them one by one with `code`; a place (`at`) counts within its program
+only:
+
+```text
+get_vm_program {"replay": "<replays[0].replay.number>", "code": 1}
+get_vm_steps {"replay": "<replays[0].replay.number>", "code": 1, "at": 0}
+```
+
+To follow a value, take the cell a step wrote, or any ID from `get_vm_state`:
+
+```text
+get_vm_steps {"replay": "<replays[0].replay.number>", "writes": "<rows[0].wrote[0].cell>", "limit": 5}
+trace_vm_value {"replay": "<replays[0].replay.number>", "cell": "<rows[0].wrote[0].cell>", "step": 20}
+trace_vm_value {"replay": "<replays[0].replay.number>", "cell": "<rows[0].wrote[0].cell>", "step": 20, "direction": "forward"}
+get_vm_value {"replay": "<replays[0].replay.number>", "cell": "<rows[0].wrote[0].cell>", "step": 20}
+get_vm_pictures {"replay": "<replays[0].replay.number>", "cells": "<rows[0].wrote[0].cell>", "columns": 40}
+```
+
+A row whose `end` is `constant` is a number of the program, `start` was there before
+the first step, `call` came in with the guest's own call that the step is in (follow it
+at the step before `from` of `call` in `get_vm_state`), and `unknown` is an instruction
+whose rule was not worked out, so read the state before and after it. `steps_unread` and
+`first_unread` say where a long trace stopped looking.
+
+`understood` false says of a step that its rule is not certain: `maybe` in `does` fits
+all `checks` runs and could still be chance. Take such a rule as a guess to test, by
+reading more steps of the same `operation`, and never write it into a solver as a fact.
+`sure` false says the same of a row of a trace. Report the
+`verdict` of the `replay` in the answer with what you found: nothing in it was
+captured from the page, and below `matched` it is not proved that the page did it.
 
 ## Response shapes at a glance
 
@@ -1540,6 +1618,11 @@ is where the connection was opened, and the handler is usually set beside it.
 | `native_console_action` `evaluate` | `status`, `type`, `text`, `truncated` |
 | `get_recording_dispatchers` | `dispatchers` (`form`, `executions`, `handler_count`, `score`, `handlers`), or `sequence.choices`, `sequence.next_cursor`, `sequence.exhausted`; `complete`, `index.error` |
 | `get_recording_values` | `sites` (`names`, `offset`, `states`, `problem`), `rows` (`site`, `step`, `agreed`, `values`), `cut`, `next_cursor`, `replay.verdict` |
+| `get_vm_states` | `tools.missing`, `job` (`doing`, `outcome`, `replay`, `site`, `looked_at`, `error`), `replays` (`sites`, `most_steps`) |
+| `get_vm_machine` | `verdict`, `sure`, `note`, `codes`, `other_offset`, `roles` (`id`, `role`, `sure`, `why`), `operations.rows` (`op`, `does`), `sealed`, `left_out`, `passed_over` |
+| `get_vm_steps`, `get_vm_program` | `rows` (`code`, `at`, `op`, `does`; of steps `understood`, `checks`), then `next_step` or `next_at` |
+| `get_vm_state` | `instruction`, `call`, `rows` (`id`, `value`, `changed`, `was`, `set_by`, `items`, `items_left`) |
+| `trace_vm_value` | `rows` (`node`, `from`, `does`, `sure`, `end`), `unfinished`, `steps_unread` |
 | `get_native_console_document_start` | `document_start.scripts`, `pending_renderer_processes`, `output.records` |
 | `get_live_wasm` | `availability`, `reason`, `attachments`, `budget`, `observations` |
 | `live_wasm_action` | `status`, `entered`, `memory`, `results` |

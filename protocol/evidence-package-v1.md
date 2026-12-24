@@ -221,7 +221,11 @@ Event metadata preserves only the schema whitelist:
 Artifact metadata contains the schema whitelist, including a nonzero key,
 protocol 1, native IDs, nullable execution context, capture origin/kind,
 canonical decimal byte size, lowercase SHA-256, sensitivity,
-`verification: sha256_verified_at_export`, and `content: omitted`. Byte size is
+`verification: sha256_verified_at_export`, and `content: omitted`. A script or
+module [cut short](native-network-v3.md#scripts-and-modules-cut-short) also has
+the `completion` of its manifest record, `aborted`, `cancelled` or `unobserved`:
+the hash and the size are then of what arrived. Whole content has no such field,
+and a reader of an earlier revision refuses a package that has one. Byte size is
 any canonical unsigned 64-bit decimal; packages up to this revision named at
 most 16777216. Legacy absent provenance is null execution context plus
 `capture_origin: unknown`. Kind/sensitivity/origin/context combinations must

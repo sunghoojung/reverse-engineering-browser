@@ -740,15 +740,18 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // (NativeServiceWorkerEndsRequest): the renderer completion, with
   // from_service_worker, of the http(s) start this process recorded under
   // request_id; or a service_worker_end_lost gap naming that request when
-  // another start of the same configuration took its slot. One atomic load
-  // while inactive.
+  // another start of the same configuration took its slot. A redirect_status
+  // is the one the worker answered with when nothing asked for its target. One
+  // atomic load while inactive.
   void RecordServiceWorkerRequestEnd(const std::int32_t request_id,
                                      const std::string_view target,
                                      const std::size_t target_length,
                                      const int port,
-                                     const std::int32_t error_code) noexcept {
+                                     const std::int32_t error_code,
+                                     const std::int32_t redirect_status = 0) noexcept {
     if (IsCaptureArmed()) [[unlikely]] {
-      RecordServiceWorkerRequestEndSlow(request_id, target, target_length, port, error_code);
+      RecordServiceWorkerRequestEndSlow(request_id, target, target_length, port, error_code,
+                                        redirect_status);
     }
   }
   // What a service worker answered the recorded start `request_id` with, from
@@ -852,7 +855,8 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                          std::string_view target,
                                          std::size_t target_length,
                                          int port,
-                                         std::int32_t error_code) noexcept;
+                                         std::int32_t error_code,
+                                         std::int32_t redirect_status) noexcept;
 
   // A record the ring takes is followed by the ones it refused before and that
   // are held (NativeHeldRecords).

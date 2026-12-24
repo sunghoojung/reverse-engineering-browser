@@ -37,7 +37,7 @@ const socket = (state, extra = {}) => ({state, closer: null, refusal: null, clea
   sent: side(), received: side(), segments: 0, segments_not_stored: 0, contents: 'kept', ...extra});
 for (const [value, shields, expected] of [
   [socket('closed', {closer: 'page', code: 1000, clean: true}), null, 'Closed by the page with code 1000 (normal).'],
-  [socket('closed', {closer: 'page', code: 4001, clean: false}), null, 'Closed by the page with code 4001, without a whole closing handshake.'],
+  [socket('closed', {closer: 'page', code: 4001, clean: false}), null, 'Closed by the page with code 4001, and the page was told wasClean false.'],
   [socket('closed', {closer: 'server', code: 1001, clean: true}), null, 'Closed by the server with code 1001 (going away).'],
   [socket('closed', {closer: 'network', code: 1006, clean: false, net_error: -100}), null, /^Connection lost with code 1006 \(no closing handshake\): .*net::ERR_CONNECTION_CLOSED \(-100\)\.$/],
   [socket('closed', {closer: 'page_gone', clean: false}), null, 'Ended when its page went away.'],
@@ -84,8 +84,8 @@ function backend({total, at, facts, ending = [], incomplete = null}) {
     const {direction, number, opcode, bytes, stored = bytes.length, missing = null} = message;
     const shown = bytes.slice(0, Math.min(stored, 160));
     return {position, direction, number, opcode, time_ns: String(START + BigInt(position + 1) * 1_000_000n), end_time_ns: null, length: bytes.length, stored_length: stored,
-      wire_length: opcode === 'text' ? bytes.length : null, complete: stored === bytes.length, missing,
-      preview: stored || !bytes.length ? {encoding: opcode === 'text' ? 'utf-8' : 'hex', text: opcode === 'text' ? new TextDecoder().decode(shown) : Buffer.from(shown).toString('hex'),
+      wire_length: opcode === 'text' ? bytes.length : null, complete: !missing, missing,
+      preview: missing !== 'not_kept' ? {encoding: opcode === 'text' ? 'utf-8' : 'hex', text: opcode === 'text' ? new TextDecoder().decode(shown) : Buffer.from(shown).toString('hex'),
         whole: shown.length === bytes.length} : null};
   };
   // Of a run that is not stored the sent messages come first.
@@ -324,11 +324,13 @@ const parts = [
   {direction: 'received', number: 0, opcode: 'text', bytes: cut, stored: 25, missing: 'record_missing', holes: [{offset: 10, length: 15, reason: 'record_missing'}]},
   {direction: 'received', number: 1, opcode: 'binary', bytes: new Uint8Array(300_000).fill(7)},
   {direction: 'sent', number: 1, opcode: 'text', bytes: cut, stored: 0, missing: 'not_kept'},
+  {direction: 'received', number: 2, opcode: 'text', bytes: cut, missing: 'unfinished'},
+  {direction: 'sent', number: 2, opcode: 'binary', bytes: new Uint8Array(0), missing: 'unfinished'},
 ];
-const lacking = backend({total: 4, at: position => parts[position], facts: socket('closed', {closer: 'network', code: 1006, clean: false, net_error: -100, sent: side(2, 80, 1), received: side(2, 300_040, 1)})});
+const lacking = backend({total: 6, at: position => parts[position], facts: socket('closed', {closer: 'network', code: 1006, clean: false, net_error: -100, sent: side(3, 80, 1), received: side(3, 300_080, 1)})});
 const short = view(lacking);
 short.show(request(lacking.facts));
-await until(() => rows().length === 4, 'four messages');
+await until(() => rows().length === 6, 'six messages');
 assert.equal(row(0).querySelector('.traffic-message-cut').textContent, 'Cut');
 assert.match(row(0).querySelector('.traffic-message-preview').title, /^12 bytes of 40 bytes are stored: the capture ended before it was stored whole\.$/);
 assert.equal(row(3).querySelector('.traffic-message-preview').textContent, 'Content not recorded');
@@ -344,6 +346,18 @@ control('part-first').click();
 await until(() => text('.traffic-message .traffic-body-note').startsWith('Bytes 0 to 9'), 'the first part again');
 row(3).dispatchEvent(new window.Event('click', {bubbles: true}));
 await until(() => text('.traffic-message .traffic-body-note') === 'This session records the size and time of each message, not what it held.', 'a session without contents');
+// One whose end never came says so, and all that came of it is there.
+assert.deepEqual([0, 1, 2, 3, 4, 5].map(index => Boolean(row(index).querySelector('.traffic-message-cut'))), [true, true, false, false, true, true]);
+assert.equal(row(4).querySelector('.traffic-message-preview').title, '40 bytes of it came: the connection or the capture ended before the rest of it came.');
+assert.equal(row(5).querySelector('.traffic-message-preview').textContent, 'CutNo byte of it came');
+row(4).dispatchEvent(new window.Event('click', {bubbles: true}));
+await until(() => shownCode().includes('0123456789'.repeat(4)), 'all that came');
+assert.deepEqual([...panel.querySelectorAll('.traffic-message .traffic-body-note')].map(note => note.textContent),
+  ['Cut after 40 bytes: the connection or the capture ended before the rest of it came.']);
+row(5).dispatchEvent(new window.Event('click', {bubbles: true}));
+await until(() => text('.traffic-message .traffic-body-note').startsWith('Cut after 0 bytes: '), 'a message of which nothing came');
+await wait(80);
+assert.doesNotMatch(text('.traffic-message'), /The message is empty/);
 
 // A long read says how far it is, stops on Cancel and starts again.
 let release;
@@ -367,7 +381,7 @@ await wait(50);
 assert.equal(lacking.reads.length, asked, 'a refused read is not repeated on its own');
 lacking.refuse = null;
 panel.querySelector('.traffic-message-error button').click();
-await until(() => rows().length === 4 && panel.querySelector('.traffic-message-error').hidden, 'the second read');
+await until(() => rows().length === 6 && panel.querySelector('.traffic-message-error').hidden, 'the second read');
 
 // Why there is no message.
 for (const [value, extra, expected] of [
@@ -384,7 +398,7 @@ for (const [value, extra, expected] of [
 
 // General: the same facts as rows, once each, and gone with another kind of request.
 const general = document.getElementById('general');
-const told = backend({total: 4, at: position => parts[position], facts: lacking.facts, ending: [{kind: 'server_close', reason: 'bye'}, {kind: 'closed', reason: 'bye'}]});
+const told = backend({total: 6, at: position => parts[position], facts: lacking.facts, ending: [{kind: 'server_close', reason: 'bye'}, {kind: 'closed', reason: 'bye'}]});
 const side2 = view(told);
 const shown = request(lacking.facts);
 side2.messages.renderFacts(general, shown);
@@ -392,7 +406,7 @@ await until(() => { side2.messages.renderFacts(general, shown); return general.t
 const lines = Object.fromEntries([...general.querySelectorAll('.traffic-socket .traffic-general-row')].map(line => [line.firstChild.textContent, line.lastChild.textContent]));
 assert.deepEqual(Object.keys(lines), ['State', 'Reason', 'Sub-protocol', 'Extensions', 'Sent', 'Received', 'Ping and pong', 'Not stored']);
 assert.equal(lines.Reason, 'bye');
-assert.equal(lines.Sent, '2 messages, 80 bytes');
+assert.equal(lines.Sent, '3 messages, 80 bytes');
 assert.equal(lines['Ping and pong'], '3 frames');
 side2.messages.renderFacts(general, {...shown, type: 'xhr'});
 assert.equal(general.querySelector('.traffic-socket'), null);

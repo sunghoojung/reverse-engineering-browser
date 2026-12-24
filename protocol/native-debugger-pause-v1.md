@@ -166,17 +166,25 @@ crashed. A reload, a link to another site and a closed tab all did it.
 
 Which process notices first depends on the way out. The renderer is told by
 Blink before a frame commits another document or is detached. The browser is
-told when the frame host stops being the shown one, and then drops the pipes,
-which the renderer's IO thread hears while its main thread stands still. Either
-is enough on its own, and both can come.
+told when the frame host stops being the shown one, and when it is deleted. It
+then drops the pipes, which the renderer's IO thread hears while its main thread
+stands still. Either is enough on its own, and both can come.
+
+A closed tab is only ever told of as deleted. That matters when another tab
+shares its process: the process lives on, so the pipes do not end by themselves,
+and the message that would take the frame waits on the stopped thread, on which
+the other tab stands still as well. The browser before #799 did not listen to
+it. The stop of the closed tab stayed, with no document left to resume, until
+its lease ran out.
 
 | Way out | Who acts | `document` | `last_clear` |
 | --- | --- | --- | --- |
 | a commit in the same frame, a reload included | renderer | null | `navigated` |
 | a swap to another frame or process, a reload included, whichever process is first | either | null | `navigated` |
 | a swap whose message waits for the stopped page | browser | null | `navigated` |
-| a closed tab | renderer, else the end of its pipes | null | `navigated` |
-| a removed frame | renderer | null | `navigated` |
+| a closed tab or window, however it was closed | browser, or the renderer of a running page | null | `navigated` |
+| the last tab of a process, which ends with it | browser | null | `navigated` |
+| a removed frame | renderer, or the browser when a parent in another process removes it | null | `navigated` |
 | the parent of a selected child frame reloads | browser | null | `navigated` |
 | the back-forward cache | browser | null | `navigated` |
 | the renderer process ends | browser | null | `peer_lost` |
@@ -740,7 +748,11 @@ a record.
 `debugger_attached` (80): `u8` phase (1 attach, 2 detach), `u8` clear reason
 (0 none, 1 navigated, 2 released, 3 replaced, 4 peer lost, 5 idle), `u32`
 breakpoints dropped at offset 4. An attach has reason 0 and drops nothing; a
-detach names one of the five reasons.
+detach names one of the five reasons. It is the one the state gives: when the
+browser ends an authorization, it says why with the end of the agent's pipe. The
+browser before #799 said nothing there, so its records have `peer_lost` for a
+document that another one replaced, and can have it for a stopped page the
+browser let go.
 
 `debugger_paused` (80): `u8` reason (1 breakpoint, 2 exception, 3 step,
 4 pause, 5 the page's own `debugger;` statement, 6 other: a cause of V8's own,

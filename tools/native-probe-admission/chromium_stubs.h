@@ -65,6 +65,13 @@ struct TimeTicks {
 inline int GetCurrentProcId() {
   return 1;
 }
+struct UniqueProcId {
+  int value = 0;
+  int GetUnsafeValue() const { return value; }
+};
+inline UniqueProcId GetUniqueIdForProcess() {
+  return {GetCurrentProcId()};
+}
 struct TimeDelta {
   std::int64_t milliseconds = 0;
   constexpr std::int64_t InMilliseconds() const { return milliseconds; }

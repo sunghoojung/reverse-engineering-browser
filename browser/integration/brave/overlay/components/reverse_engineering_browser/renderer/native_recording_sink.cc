@@ -16,6 +16,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/process/process_handle.h"
 #include "base/threading/platform_thread.h"
+#include "brave/components/reverse_engineering_browser/common/native_os_process_id.h"
 #include "brave/components/reverse_engineering_browser/common/native_recording_ring.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
 #include "v8/include/v8-native-recording.h"
@@ -277,7 +278,7 @@ class NativeRecordingState final {
   [[nodiscard]] MappedRing* Claim(const NativeRecordingThreadKind kind) {
     const std::size_t count = ring_count_.load(std::memory_order_acquire);
     const bool largest = kind == NativeRecordingThreadKind::kMain;
-    const auto process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+    const auto process_id = static_cast<std::uint32_t>(NativeOsProcessId());
     const auto thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
     for (std::size_t attempts = 0; attempts < count; ++attempts) {
       MappedRing* best = nullptr;

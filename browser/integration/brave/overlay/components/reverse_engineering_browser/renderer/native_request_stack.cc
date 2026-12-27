@@ -23,6 +23,7 @@
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/common/native_artifact_header.h"
+#include "brave/components/reverse_engineering_browser/common/native_os_process_id.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_event.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_fetch_owner.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
@@ -528,7 +529,7 @@ NativeRequestStackTables* ActiveTables(const std::uint64_t generation, bool& ove
   // dispatch, never under WorkerThread::lock_.
   auto* state = new NativeRequestStackTables();
   state->scope = scope;
-  state->process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  state->process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   state->ordinal = g_next_table.fetch_add(1, std::memory_order_relaxed) + 1;
   state->embedder_frames = g_allocate_frames ? g_allocate_frames() : nullptr;
   if (g_promise_stacks.load(std::memory_order_acquire)) {
@@ -565,7 +566,7 @@ NativeProbeEvent ChildEvent(const NativeProbeType type,
   event.header.payload_size = static_cast<std::uint32_t>(kNativeProbeInlinePayloadSize);
   event.header.session_id = session_id;
   event.header.monotonic_time_ns = MonotonicNs();
-  event.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  event.header.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   event.header.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   event.header.frame_id = frame_id;
   event.header.parent_event_id = parent;

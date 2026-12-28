@@ -148,7 +148,16 @@ app-demo: app-build e2e
 
 # The launcher runs the debug backend and VM analyzer from target/debug, while
 # the app bundle carries release builds; build what the launcher runs.
-live: app-build broker artifact-receiver recorder recording-verify origin-trace-backend
+# Origin Trace.app is a macOS bundle. Elsewhere the launcher opens the same
+# workspace from the session's backend in a browser, and needs only the tools
+# the app would have carried.
+ifeq ($(UNAME_S),Darwin)
+LIVE_APP_PREREQUISITES := app-build
+else
+LIVE_APP_PREREQUISITES := decoder native-console-build deob-worker-build
+endif
+
+live: $(LIVE_APP_PREREQUISITES) broker artifact-receiver recorder recording-verify origin-trace-backend
 	./scripts/run-live-session.sh
 
 deob-benchmark: deob-worker-build
@@ -158,7 +167,7 @@ deob-benchmark: deob-worker-build
 # Opt-in: needs REB_BRAVE_BINARY set to a Brave built from this tree. Its session
 # starts the same launcher as make live, so it needs the same builds.
 .PHONY: compiled-script-capture-check
-compiled-script-capture-check: app-build broker artifact-receiver origin-trace-backend
+compiled-script-capture-check: $(LIVE_APP_PREREQUISITES) broker artifact-receiver origin-trace-backend
 	python3 tools/check-compiled-script-capture.py --reb-api apps/origin-trace-backend/target/debug/reb-api
 
 # Opt-in: needs REB_BRAVE_BINARY set to a Brave built from this tree. Runs the
@@ -166,7 +175,7 @@ compiled-script-capture-check: app-build broker artifact-receiver origin-trace-b
 # of the table in tools/README.md instead of all. They start the same launcher
 # as make live, so they need the same builds.
 .PHONY: live-acceptance-check
-live-acceptance-check: app-build broker artifact-receiver recorder recording-verify origin-trace-backend
+live-acceptance-check: $(LIVE_APP_PREREQUISITES) broker artifact-receiver recorder recording-verify origin-trace-backend
 	python3 tools/check-live-acceptance.py --reb-api apps/origin-trace-backend/target/debug/reb-api \
 		--session $(or $(LIVE_ACCEPTANCE_SESSION),all)
 

@@ -39,7 +39,8 @@ console.log('PASS native-only launch: no CDP flags, retired options rejected, tr
 // a property list; Chromium opens a plain word like YES as a page of its own.
 {
   const starts = {
-    'scripts/live-session/browser.sh': /^brave_arguments=\([^)]*? -ApplePersistenceIgnoreState "(.+?)" /m,
+    // Only for a macOS start: off the Mac Chromium would open the value as a page.
+    'scripts/live-session/browser.sh': /^if \[\[ "\$\{host_system\}" == Darwin \]\]; then\n  brave_arguments\+=\(-ApplePersistenceIgnoreState "(.+?)"\)\nfi$/m,
     'scripts/run-native-console.sh': /^"\$\{brave_binary\}" [^&]*? -ApplePersistenceIgnoreState "(.+?)" /m,
     'apps/origin-trace-backend/src/native_console.rs': /\.args\(\["-ApplePersistenceIgnoreState", "(.+?)"\]\)/,
   };

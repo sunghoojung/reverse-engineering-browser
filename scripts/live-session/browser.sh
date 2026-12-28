@@ -22,7 +22,6 @@ brave_arguments=(
   --no-default-browser-check \
   --no-first-run \
   --hide-crash-restore-bubble \
-  -ApplePersistenceIgnoreState "<true/>" \
   --reb-broker-socket="${socket_path}" \
   --reb-artifact-socket="${artifact_socket_path}" \
   --reb-broker-token-file="${token_path}" \
@@ -30,6 +29,10 @@ brave_arguments=(
   --reb-category-mask="${category_mask}" \
   --reb-duration-seconds="${duration_seconds}"
 )
+# AppKit reads this pair. Any other Chromium opens the value as a page.
+if [[ "${host_system}" == Darwin ]]; then
+  brave_arguments+=(-ApplePersistenceIgnoreState "<true/>")
+fi
 # --disable-component-update also keeps Brave from reading the lists its profile
 # holds. With lists it is left out, and the updater is pointed at an unused local
 # port, since Brave's server would refuse it anyway.
@@ -107,7 +110,12 @@ if [[ "${native_debugger}" == 1 ]]; then
   brave_arguments+=("--reb-native-debugger=${native_debugger_socket}")
 fi
 if [[ "${use_system_keychain}" == 0 ]]; then
-  brave_arguments+=(--use-mock-keychain)
+  if [[ "${host_system}" == Darwin ]]; then
+    brave_arguments+=(--use-mock-keychain)
+  else
+    # The Linux counterpart: no GNOME Keyring or KWallet, prompt or entry.
+    brave_arguments+=(--password-store=basic)
+  fi
 fi
 if [[ "${localhost_only}" == 1 ]]; then
   # Preserve Chromium's own sandbox. A nested sandbox-exec prevents its children
@@ -188,6 +196,15 @@ if [[ "${embedded_session}" == 1 ]]; then
   printf '%s\n' "${live_ui_url}" >"${handshake_temporary}"
   chmod 600 "${handshake_temporary}"
   mv "${handshake_temporary}" "${session_handshake}"
+elif [[ "${host_system}" != Darwin ]]; then
+  # No Origin Trace.app off the Mac: the session's backend already serves the
+  # workspace at this loopback address, to a browser other than the captured
+  # one. The opener is detached so a slow desktop portal cannot hold the start.
+  echo "Origin Trace workspace: ${live_ui_url}"
+  if [[ "${open_ui}" == 1 ]] && command -v "${open_command}" >/dev/null 2>&1; then
+    "${open_command}" "${live_ui_url}" >/dev/null 2>&1 </dev/null &
+    disown "$!" 2>/dev/null || true
+  fi
 else
   # The window is given the root and the stores of this session: its own rule
   # (RecordedSession.swift) does not know a checkout, and what it opens or

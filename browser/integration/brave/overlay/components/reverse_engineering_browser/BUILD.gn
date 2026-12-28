@@ -137,6 +137,7 @@ component("renderer_sink") {
     "common/native_network_headers.h",
     "common/native_network_request.h",
     "common/native_network_scope.h",
+    "common/native_os_process_id.h",
     "common/native_probe_event.h",
     "common/native_recording_ring.h",
     "common/native_request_stack.h",

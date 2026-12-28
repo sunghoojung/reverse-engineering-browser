@@ -9,7 +9,31 @@ readonly repository_root
 readonly brave_directory="${REB_BRAVE_DIRECTORY:-${repository_root}/browser/worktree/src/brave}"
 chromium_directory="$(cd "${brave_directory}/.." 2>/dev/null && pwd)" || chromium_directory=""
 readonly chromium_directory
-readonly output_directory="${REB_BRAVE_OUTPUT_DIRECTORY:-out/Component_arm64}"
+host_system="$(uname -s)"
+readonly host_system
+# Brave names its development output Component on the architecture it treats
+# as the default for the host system and Component_<arch> on any other: an
+# Apple silicon Mac builds out/Component_arm64, an x64 Linux host out/Component.
+default_output_directory() {
+  if [[ "${host_system}" == Darwin ]]; then
+    echo "out/Component_arm64"
+    return
+  fi
+  case "$(uname -m)" in
+    x86_64 | amd64) echo "out/Component" ;;
+    aarch64 | arm64) echo "out/Component_arm64" ;;
+    *) echo "out/Component" ;;
+  esac
+}
+# GN ships per host under buildtools/.
+gn_binary() {
+  if [[ "${host_system}" == Darwin ]]; then
+    echo "buildtools/mac/gn"
+  else
+    echo "buildtools/linux64/gn"
+  fi
+}
+readonly output_directory="${REB_BRAVE_OUTPUT_DIRECTORY:-$(default_output_directory)}"
 readonly brave_jobs="${REB_BRAVE_JOBS:-}"
 # Every overlay source linked into the browser and every upstream browser source
 # the Brave, Chromium and V8 stacks change (not tests, and not the DrumBrake
@@ -308,6 +332,11 @@ usage() {
 }
 
 configure_xcode() {
+  # Linux builds with the Clang and sysroot Chromium downloads; there is no
+  # host toolchain to select.
+  if [[ "${host_system}" != Darwin ]]; then
+    return
+  fi
   if [[ -z "${DEVELOPER_DIR:-}" ]] &&
      [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
     export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -495,8 +524,12 @@ configure_node
 
 case "${command_name}" in
   doctor)
-    echo "Developer directory: ${DEVELOPER_DIR:-$(xcode-select -p)}"
-    xcodebuild -version
+    if [[ "${host_system}" == Darwin ]]; then
+      echo "Developer directory: ${DEVELOPER_DIR:-$(xcode-select -p)}"
+      xcodebuild -version
+    else
+      echo "Host: ${host_system} $(uname -m); output ${output_directory}"
+    fi
     if command -v node >/dev/null 2>&1; then
       echo "Node.js: $(node --version)"
     fi
@@ -521,7 +554,7 @@ case "${command_name}" in
     touch_brave_overrides
     (
       cd "${chromium_directory}"
-      buildtools/mac/gn gen "${output_directory}"
+      "$(gn_binary)" gen "${output_directory}"
     )
     ;;
   probe-check|foundation-check)
@@ -531,7 +564,7 @@ case "${command_name}" in
     touch_brave_overrides
     (
       cd "${chromium_directory}"
-      buildtools/mac/gn gen "${output_directory}"
+      "$(gn_binary)" gen "${output_directory}"
       autoninja_arguments=(-C "${output_directory}")
       if [[ -n "${brave_jobs}" ]]; then
         if [[ ! "${brave_jobs}" =~ ^[1-9][0-9]*$ ]]; then

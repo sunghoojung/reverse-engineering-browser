@@ -1,3 +1,10 @@
+# Evidence guards refuse a store folder that group or others can write
+# (include/reb/evidence_guard.hpp), and a umask of 002, the default of several
+# Linux desktops, creates exactly that. Every recipe and $(shell) therefore
+# runs with those two write bits masked, whatever the caller's umask is.
+# GNU Make 3.81 (macOS) does not read .SHELLFLAGS and keeps its own.
+.SHELLFLAGS := -c 'umask go-w; eval "$$1"' reb-make
+
 CXX ?= c++
 REB_DEV_TOOLS_DIR ?= $(HOME)/.local/share/reb-tools
 CLANG_FORMAT ?= $(if $(wildcard $(REB_DEV_TOOLS_DIR)/bin/clang-format),$(REB_DEV_TOOLS_DIR)/bin/clang-format,clang-format)

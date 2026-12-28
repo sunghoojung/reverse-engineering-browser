@@ -16,6 +16,11 @@ readonly decoder_binary="${REB_DECODER_BINARY:-${repository_root}/build/reb-deco
 readonly research_ui_server="${REB_ORIGIN_TRACE_BACKEND:-${repository_root}/apps/origin-trace-backend/target/debug/origin-trace-backend}"
 readonly vm_analyzer="${REB_VM_ANALYZER:-${repository_root}/apps/origin-trace-backend/target/debug/origin-trace-vm}"
 readonly origin_trace_app="${REB_ORIGIN_TRACE_APP:-${repository_root}/build/Origin Trace.app}"
+# Origin Trace.app, its Keychain and its app folder exist on macOS only. On any
+# other host the session's own backend serves the same workspace to a browser
+# (docs/development/windows-linux-build.md).
+host_system="$(uname -s)"
+readonly host_system
 session_id="$(od -An -N8 -tu8 /dev/urandom | tr -d '[:space:]')"
 if [[ -z "${session_id}" || "${session_id}" == 0 ]]; then
   session_id=1
@@ -46,7 +51,11 @@ readonly live_session_root
 is_session_root() {
   [[ "${live_session_root}" == "$1" || "${live_session_root}" -ef "$1" ]]
 }
-readonly app_support="${HOME:?HOME is required}/Library/Application Support/Origin Trace"
+if [[ "${host_system}" == Darwin ]]; then
+  readonly app_support="${HOME:?HOME is required}/Library/Application Support/Origin Trace"
+else
+  readonly app_support="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}/origin-trace"
+fi
 if is_session_root "${app_support}/sessions/live"; then
   readonly root_store_folder="${app_support}"
 elif is_session_root "${repository_root}/build/sessions/live"; then
@@ -88,7 +97,14 @@ readonly category_mask_setting="${REB_CAPTURE_CATEGORY_MASK:-4095}"
 # signed 64-bit range of Chromium's TimeTicks.
 readonly open_ended_duration_seconds=3155760000
 readonly duration_setting="${REB_CAPTURE_DURATION_SECONDS:-}"
-readonly open_command="${REB_OPEN_COMMAND:-open}"
+if [[ "${host_system}" == Darwin ]]; then
+  readonly open_command="${REB_OPEN_COMMAND:-open}"
+else
+  readonly open_command="${REB_OPEN_COMMAND:-xdg-open}"
+fi
+# Off the Mac the workspace opens in the default browser. REB_OPEN_UI=0 only
+# prints its address, for a host without a desktop or a caller that opens it.
+readonly open_ui="${REB_OPEN_UI:-1}"
 # An unset or empty capture switch takes the packaged app's default
 # (LiveSessionCoordinator.captureDefaults), resolved once the category mask is
 # read below.
@@ -435,6 +451,9 @@ fi
 # MiB, so the byte count stays far inside a 64-bit integer.
 if [[ -n "${artifact_disk_reserve_mib}" ]] && ! [[ "${artifact_disk_reserve_mib}" =~ ^(0|[1-9][0-9]{0,9})$ ]]; then
   fail_live_session 2 "REB_ARTIFACT_DISK_RESERVE_MIB must be a whole number of MiB."
+fi
+if [[ "${open_ui}" != 0 && "${open_ui}" != 1 ]]; then
+  fail_live_session 2 "REB_OPEN_UI must be 0 or 1."
 fi
 if [[ "${use_system_keychain}" != 0 && "${use_system_keychain}" != 1 ]]; then
   fail_live_session 2 "REB_USE_SYSTEM_KEYCHAIN must be 0 or 1."

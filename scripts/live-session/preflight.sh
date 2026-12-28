@@ -59,13 +59,20 @@ chmod 600 "${brave_log}"
 
 brave_binary="${REB_BRAVE_BINARY:-}"
 if [[ -z "${brave_binary}" ]]; then
-  readonly brave_output="${REB_BRAVE_OUTPUT_DIRECTORY:-${repository_root}/browser/worktree/src/out/Component_arm64}"
-  readonly candidates=(
-    "${brave_output}/Brave Browser Development.app/Contents/MacOS/Brave Browser Development"
-    "${brave_output}/Brave Browser.app/Contents/MacOS/Brave Browser"
-    "${brave_output}/Brave Browser Dev.app/Contents/MacOS/Brave Browser Dev"
-    "${brave_output}/Brave Browser Beta.app/Contents/MacOS/Brave Browser Beta"
-  )
+  if [[ "${host_system}" == Darwin ]]; then
+    readonly brave_output="${REB_BRAVE_OUTPUT_DIRECTORY:-${repository_root}/browser/worktree/src/out/Component_arm64}"
+    readonly candidates=(
+      "${brave_output}/Brave Browser Development.app/Contents/MacOS/Brave Browser Development"
+      "${brave_output}/Brave Browser.app/Contents/MacOS/Brave Browser"
+      "${brave_output}/Brave Browser Dev.app/Contents/MacOS/Brave Browser Dev"
+      "${brave_output}/Brave Browser Beta.app/Contents/MacOS/Brave Browser Beta"
+    )
+  else
+    # A Linux build is one executable in its output directory, with its
+    # libraries and resources beside it.
+    readonly brave_output="${REB_BRAVE_OUTPUT_DIRECTORY:-${REB_BRAVE_WORKTREE:-${repository_root}/browser/worktree}/src/out/Component}"
+    readonly candidates=("${brave_output}/brave")
+  fi
   for candidate in "${candidates[@]}"; do
     if [[ -x "${candidate}" ]]; then
       brave_binary="${candidate}"
@@ -92,7 +99,7 @@ fi
 if [[ ! -x "${research_ui_server}" || ! -x "${vm_analyzer}" ]]; then
   fail_live_session 1 "Research UI server is missing: ${research_ui_server}"
 fi
-if [[ "${embedded_session}" == 0 && ! -d "${origin_trace_app}" ]]; then
+if [[ "${host_system}" == Darwin && "${embedded_session}" == 0 && ! -d "${origin_trace_app}" ]]; then
   fail_live_session 1 "Origin Trace is missing. Run: make app-build"
 fi
 if [[ -z "${brave_binary}" || ! -x "${brave_binary}" ]]; then
@@ -292,6 +299,12 @@ if [[ "${light_recording:-0}" == 1 ]]; then
     REB_LIGHT_RECORDING=1 REB_LIGHT_RECORDING=0
 fi
 
+# A Linux build is a plain executable; a macOS one sits in an app bundle. The
+# shape of the path decides, not the host alone, so a bundle keeps the bundle
+# rules wherever the launcher is checked.
+is_plain_brave_executable() {
+  [[ "${host_system}" != Darwin && "$1" != *.app/Contents/MacOS/* ]]
+}
 # Print the framework Brave will load.
 # chrome/app/chrome_exe_main_mac.cc dlopens a path compiled into the executable,
 # ../Frameworks/<product> Framework.framework/Versions/<version>/<product> Framework,
@@ -302,6 +315,14 @@ locate_brave_framework() {
   local bundle="${executable%/Contents/MacOS/*}"
   local loader_path
   local framework
+  # Linux has no framework: the executable holds the browser code itself.
+  if is_plain_brave_executable "${executable}"; then
+    executable="$(resolve_physical_path "${executable}")" || return 1
+    # An ELF image, not a wrapper script, which would hold no compiled name.
+    [[ -f "${executable}" && "$(head -c 4 "${executable}" | od -An -tx1 | tr -d ' \n')" == 7f454c46 ]] || return 1
+    printf '%s\n' "${executable}"
+    return 0
+  fi
   if [[ "${bundle}" != *.app || "${executable}" != "${bundle}/Contents/MacOS/${executable##*/}" ]]; then
     return 1
   fi
@@ -322,6 +343,13 @@ locate_brave_framework() {
 # (157.1.99.57 is Brave 1.99.57 on Chromium 157). It is the framework's folder.
 brave_version() {
   local version
+  if is_plain_brave_executable "$1"; then
+    # "Brave Browser 157.1.99.57", answered before any profile is opened.
+    version="$("$1" --version 2>/dev/null | LC_ALL=C grep -o -E '[0-9]+(\.[0-9]+){1,3}' | head -n 1)" || return 1
+    [[ "${version}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || return 1
+    printf '%s\n' "${version}"
+    return 0
+  fi
   version="$(locate_brave_framework "$1")" || return 1
   version="${version%/*}"
   version="${version##*/}"
@@ -339,6 +367,16 @@ locate_brave_v8_image() {
   local bundle="${executable%/Contents/MacOS/*}"
   local framework
   framework="$(locate_brave_framework "${executable}")" || return 1
+  # A Linux component build links V8 as libv8.so beside the executable; a
+  # static build has it in the executable.
+  if is_plain_brave_executable "${executable}"; then
+    if [[ -f "${framework%/*}/libv8.so" ]]; then
+      printf '%s\n' "${framework%/*}/libv8.so"
+    else
+      printf '%s\n' "${framework}"
+    fi
+    return 0
+  fi
   # Keep -c: with -q, grep exits at the first match, head dies of SIGPIPE,
   # and pipefail would report a component build as a release build.
   if head -c 1048576 "${framework}" |
@@ -363,6 +401,12 @@ locate_brave_browser_image() {
   local bundle="${executable%/Contents/MacOS/*}"
   local framework
   framework="$(locate_brave_framework "${executable}")" || return 1
+  # On Linux //brave/browser and the project's browser source set are linked
+  # into the executable in component and static builds alike.
+  if is_plain_brave_executable "${executable}"; then
+    printf '%s\n' "${framework}"
+    return 0
+  fi
   if head -c 1048576 "${framework}" | LC_ALL=C grep -a -c -F -e '@rpath/libchrome_dll.dylib' >/dev/null; then
     if [[ ! -f "${bundle%/*}/libchrome_dll.dylib" ]]; then
       return 1

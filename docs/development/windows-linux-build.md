@@ -1,11 +1,14 @@
 # Windows 11 and Linux: build guide and support status
 
-**The full Origin Trace + instrumented Brave application is currently a macOS
+**The packaged Origin Trace + instrumented Brave application is a macOS
 product. Native Windows support requires a port, not just a different build
 command.** The C++ tools, Rust backend and browser-based development UI already
-have Linux CI coverage. Windows users can try that smaller development workflow
-inside WSL 2; it does not produce a Windows executable or the complete research
-browser.
+have Linux CI coverage. On x86-64 Linux the instrumented browser also builds
+from source and `make live` runs a capture session whose workspace opens in an
+ordinary browser; that route is a local development build with no package, no
+Origin Trace app and no Linux CI for the browser. Windows users can try the
+smaller development workflow inside WSL 2; it does not produce a Windows
+executable or the complete research browser.
 
 This guide addresses [issue #53](https://github.com/sunghoojung/reverse-engineering-browser/issues/53).
 It was checked against source revision
@@ -13,7 +16,8 @@ It was checked against source revision
 on 2026-10-13. Windows and WSL have **not** been build-tested for this guide.
 The WSL instructions are an adaptation of the Linux targets, not a verified
 Windows release. The implementation and CI links below identify the supported
-boundaries.
+boundaries. The Linux browser route was added later and carries its own
+[verification note](#what-was-verified-on-linux).
 
 ## Choose a route
 
@@ -23,7 +27,7 @@ boundaries.
 | Develop native helpers, backend, or shared web UI on Linux | [Linux instructions below](#linux-and-wsl-2-development-workflow) | CI covers Linux tools/backend; rendered UI acceptance runs only in the macOS app |
 | Explore the same development UI from Windows 11 | WSL 2, then the Linux instructions | Linux processes inside WSL; this specific setup is unverified |
 | Run native Windows Origin Trace or capture from a Windows custom Brave | [Porting work below](#what-a-native-windows-port-needs) | No supported build, installer, or Windows CI job yet |
-| Build the complete instrumented browser on Linux | [Browser porting notes](#building-the-instrumented-brave-browser) | Upstream Brave supports Linux; this project's full integrated path is not verified there |
+| Build the instrumented browser and capture on x86-64 Linux | [Linux browser build below](#linux-the-instrumented-browser-and-a-live-session) | Local component build; workspace in a browser tab; no Origin Trace app, package, or browser CI |
 
 A successful `make ui` shows deterministic demo evidence. It does not enable
 native fingerprint probes in ordinary Chrome/Edge/Brave. Viewing the UI in a
@@ -179,6 +183,90 @@ verified here; do not disable browser security to make a failing test pass.
 A missing tool, skipped test, or sanitizer restriction is not a passing check.
 The [validation contract](../../AGENTS.md#validation) describes what to report.
 
+## Linux: the instrumented browser and a live session
+
+This builds Brave Browser Development from the pinned source on x86-64 Linux
+and runs a capture session against it. There is no Origin Trace app on Linux:
+the session's own backend serves the workspace on loopback, and the launcher
+opens that address in the default browser.
+
+### Requirements
+
+- Everything in [the development workflow](#linux-and-wsl-2-development-workflow),
+  with Node `>=24.16.0 <25` and pnpm for the Brave bootstrap.
+- Upstream Brave's
+  [Linux build dependencies](https://github.com/brave/brave-browser/wiki/Linux-Development-Environment),
+  including `gperf`.
+- g++ 14 or later for the backend's vendored Triskel engine. Where the default
+  compiler is older, name it for the cc crate only, as CI does:
+  `export CXX_x86_64_unknown_linux_gnu=g++-14`.
+- Unprivileged user namespaces, which Chromium's sandbox uses. Do not pass
+  `--no-sandbox` to work around a host that disables them.
+- The disk space the [browser guide](../../browser/README.md) asks for, and
+  time: a first build is about 18,000 compile steps.
+
+### Build and run
+
+```sh
+./scripts/bootstrap-brave.sh --init
+./scripts/sync-browser-integration.sh
+make brave-doctor
+make brave-foundation-check
+./scripts/brave-toolchain.sh build
+make live
+```
+
+The Linux output directory is `out/Component` and the executable is
+`browser/worktree/src/out/Component/brave`. Set `REB_BRAVE_WORKTREE` to keep the
+checkout elsewhere, and `REB_BRAVE_JOBS` to bound local compile jobs on a
+machine with little memory. Run `./scripts/sync-browser-integration.sh` again
+after editing an overlay or a patch; `brave-toolchain.sh build` does not.
+
+`make live` prints `Origin Trace workspace: http://127.0.0.1:<port>/...` and
+opens it with `xdg-open`. `REB_OPEN_UI=0` only prints the address, for a host
+without a desktop. Closing Brave ends the session. App data that macOS keeps
+under `~/Library/Application Support/Origin Trace` lives under
+`${XDG_DATA_HOME:-~/.local/share}/origin-trace`.
+
+### What differs from macOS
+
+- **Process ids.** A sandboxed Linux renderer runs in its own PID namespace and
+  sees itself as process 1, while the browser process admits a record only when
+  it carries the renderer's real process id. Renderer sinks therefore stamp
+  [`NativeOsProcessId()`](../../browser/integration/brave/overlay/components/reverse_engineering_browser/common/native_os_process_id.h),
+  which is the id the zygote was told, and the same value as `getpid()` on
+  macOS.
+- **Credential storage.** The browser starts with `--password-store=basic`
+  where macOS uses the mock keychain, so the research profile never reaches the
+  desktop keyring.
+- **Probe image locations.** In a component build the V8 probes are in
+  `libv8.so` and the browser-side switches in the `brave` executable; the
+  launcher's preflight looks there.
+- **Evidence folder modes.** Evidence guards refuse a store folder that group
+  or others can write. Several Linux desktops default to umask 002, so make
+  recipes run with those write bits masked.
+- **Browser control.** Trusted clicks and the download prompt are implemented
+  for macOS only; the backend reports them as unavailable.
+
+### What was verified on Linux
+
+Checked at source revision
+[`3928d99`](https://github.com/sunghoojung/reverse-engineering-browser/tree/3928d99)
+on 2026-12-27, on one machine: Linux Mint 22.3 (Ubuntu 24.04 base), x86-64,
+g++ 13.3 for the C++ tools and g++ 14 for the backend.
+
+- `make brave-foundation-check` passed and the full component build completed.
+- A live session recorded canvas, WebGL, navigator, script, request-stack and
+  network records from both the browser and renderer processes, with no named
+  gaps, queue drops or sequence gaps, and shut down cleanly.
+- `LIVE_ACCEPTANCE_SESSION=content make live-acceptance-check` reported 56
+  passed, 0 failed, 9 manual. One manual case is the macOS-only browser
+  control.
+
+Not verified: the other live acceptance sessions, arm64 Linux, other
+distributions, Wayland-only desktops, WSL 2, and any packaged or distributable
+build.
+
 ## Why native Windows does not work yet
 
 These are source-inspected blockers, not results from a Windows compilation:
@@ -209,10 +297,10 @@ These are source-inspected blockers, not results from a Windows compilation:
   [native_console_session.cc](../../browser/integration/brave/overlay/components/reverse_engineering_browser/browser/native_console_session.cc)
   and [native_console_io.cc](../../browser/integration/brave/overlay/components/reverse_engineering_browser/common/native_console_io.cc)
   have unguarded POSIX dependencies and are included by the browser target.
-- **Launch, packaging and tests:** `make live` depends on `app-build`;
-  [run-live-session.sh](../../scripts/run-live-session.sh) defaults to macOS
-  bundle paths and `open`. CI has Ubuntu/macOS jobs and macOS release packaging,
-  not a Windows build or native Windows runtime acceptance suite.
+- **Launch, packaging and tests:** [run-live-session.sh](../../scripts/run-live-session.sh)
+  knows the macOS bundle and the Linux executable, and nothing for Windows. CI
+  has Ubuntu/macOS jobs and macOS release packaging, not a Windows build or
+  native Windows runtime acceptance suite.
 
 Windows support in upstream Brave, Rust or C++ does not automatically port
 these project-owned boundaries. Git Bash, MSYS2 or changing the compiler cannot
@@ -234,17 +322,15 @@ The project's current pins are:
 Treat those files as authoritative if they change. Do not substitute today's
 upstream main branch or mix a browser with an unrelated companion revision.
 
-[brave-toolchain.sh](../../scripts/brave-toolchain.sh) currently calls its Xcode
-check for every command, defaults to `out/Component_arm64`, and uses
-`buildtools/mac/gn` in generation/probe checks. The integrated builder explicitly
-requires Apple silicon macOS, and distribution scripts package macOS bundles.
-Setting `REB_BRAVE_OUTPUT_DIRECTORY` alone does not make these scripts portable.
-Bootstrap/source download success would not prove a Linux or Windows build.
+[brave-toolchain.sh](../../scripts/brave-toolchain.sh) selects the host's GN
+binary and output directory on macOS and on x86-64 Linux, and checks Xcode only
+on macOS. It has no Windows branch. The integrated builder and the distribution
+scripts still require Apple silicon macOS and package macOS bundles.
 
-There is therefore no validated full-browser command sequence for Linux or
-Windows in this guide. Porting contributors should first establish an upstream
-build using the requirements corresponding to the pinned source, then adapt the
-project tooling and compile/test the overlays on that platform. Consult the
+There is no validated full-browser command sequence for Windows in this guide.
+Porting contributors should first establish an upstream build using the
+requirements corresponding to the pinned source, then adapt the project tooling
+and compile/test the overlays on that platform. Consult the
 [upstream Chromium Windows prerequisites](https://chromium.googlesource.com/chromium/src/+/main/docs/windows_build_instructions.md)
 for the Visual Studio/SDK requirements when planning a native Windows port;
 current upstream requirements can drift from the pinned revision.
@@ -285,7 +371,7 @@ renderer/Mojo design can be reused. A staged port could:
    controls. Verify the exact packaged browser/companion pair before claiming
    Windows support.
 
-A Linux full-product port can reuse more of the existing POSIX transport, but
-still needs portable browser-build tooling and a replacement for the macOS
-launcher/native host, followed by real integrated-browser testing. Linux tool
-CI is useful evidence for that work, not proof that the entire app is supported.
+A Linux full-product port can build on the browser route above. It still needs
+a native host or package in place of the macOS app, browser control for the
+backend (trusted clicks and the download prompt are macOS-only), a Linux job in
+CI that compiles the overlays, and the rest of the live acceptance sessions.

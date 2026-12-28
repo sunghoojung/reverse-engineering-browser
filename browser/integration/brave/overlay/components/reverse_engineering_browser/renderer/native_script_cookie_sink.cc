@@ -12,6 +12,7 @@
 #include "base/process/process_handle.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
+#include "brave/components/reverse_engineering_browser/common/native_os_process_id.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
 #include "crypto/hash.h"
@@ -517,7 +518,7 @@ bool NativeScriptCookieSink::Emit(const NativeScriptCookieSummary& summary,
       sequence ? sequence : sink.next_sequence_.fetch_add(1, std::memory_order_relaxed);
   event.header.session_id = sink.session_id_.load(std::memory_order_relaxed);
   event.header.monotonic_time_ns = MonotonicNs();
-  event.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  event.header.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   event.header.thread_id = thread_id;
   event.header.frame_id = frame_id;
   event.header.payload_size = kNativeRequestPayloadSize;

@@ -43,6 +43,7 @@
 #include "base/threading/platform_thread.h"
 #include "base/threading/thread_local.h"
 #include "base/time/time.h"
+#include "brave/components/reverse_engineering_browser/common/native_os_process_id.h"
 
 namespace reb {
 
@@ -2475,7 +2476,7 @@ void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) n
   event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   event.header.monotonic_time_ns = MonotonicTimeNs();
   event.header.session_id = session_id_.load(std::memory_order_relaxed);
-  event.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  event.header.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   event.header.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   event.header.frame_id = script.frame_id;
   event.header.payload_size = 128;
@@ -2569,7 +2570,7 @@ NativeProbeEvent NativeProbeSink::MakeRuntimeBufferEvent(
   event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   event.header.monotonic_time_ns = MonotonicTimeNs();
   event.header.session_id = session_id_.load(std::memory_order_relaxed);
-  event.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  event.header.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   event.header.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   event.header.frame_id = frame_id;
   SetPayload(event, reason);
@@ -2793,7 +2794,7 @@ std::uint64_t NativeProbeSink::RecordSurfaceOperation(
   event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   event.header.session_id = session_id;
   event.header.monotonic_time_ns = monotonic_time_ns;
-  event.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  event.header.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   event.header.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   const NativeProbeFrameIdProvider frame_id_provider =
       frame_id_provider_.load(std::memory_order_relaxed);
@@ -2876,7 +2877,7 @@ NativeRendererRequest NativeProbeSink::RecordRequestInitiatedSlow(
   event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   event.header.monotonic_time_ns = monotonic_time_ns;
   event.header.session_id = session_id;
-  event.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  event.header.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   event.header.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   NameRequestOwner(event.header, NativeFetchOwnerScope::Current());
   event.header.request_id = static_cast<std::uint64_t>(static_cast<std::uint32_t>(request_id));
@@ -2981,7 +2982,7 @@ void NativeProbeSink::EmitRendererTarget(const NativeRendererRequest& start,
   child.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   child.header.monotonic_time_ns = start.initiated_time_ns;
   child.header.session_id = start.session_id;
-  child.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  child.header.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   child.header.thread_id = start.thread_id;
   child.header.frame_id = start.frame_id;
   child.header.request_id = start.request_id;
@@ -3051,7 +3052,7 @@ void NativeProbeSink::RecordRendererRequestCompleteSlow(const NativeRendererRequ
   event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   event.header.monotonic_time_ns = monotonic_time_ns;
   event.header.session_id = request.session_id;
-  event.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  event.header.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   event.header.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   // The start's frame and request id give this record the start's row.
   event.header.frame_id = request.frame_id;
@@ -3108,7 +3109,7 @@ void NativeProbeSink::RecordServiceWorkerRequestEndSlow(
   gap.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   gap.header.monotonic_time_ns = MonotonicTimeNs();
   gap.header.session_id = session_id_.load(std::memory_order_relaxed);
-  gap.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  gap.header.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   gap.header.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   gap.header.initiator_process_id = gap.header.process_id;
   gap.header.initiator_request_id = id;
@@ -3209,7 +3210,7 @@ void NativeProbeSink::RecordMemoryCacheReuse(const NativeMemoryCacheAdmission& a
   event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   event.header.monotonic_time_ns = monotonic_time_ns;
   event.header.session_id = session_id;
-  event.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  event.header.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   event.header.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   NameRequestOwner(event.header, reuse.owner);
   event.header.request_id =
@@ -3391,7 +3392,7 @@ void NativeProbeSink::RecordVmDispatchSample(const NativeVmDispatchSamplePayload
   const NativeProbeFrameIdProvider frame_id_provider =
       frame_id_provider_.load(std::memory_order_relaxed);
   const std::uint64_t frame_id = frame_id_provider ? frame_id_provider() : 0;
-  const auto process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  const auto process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   const auto thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   const auto note_loss = [&]() {
     NoteVmDispatchLoss(config_generation, session_id, monotonic_time_ns, frame_id, process_id,
@@ -3454,7 +3455,7 @@ bool NativeProbeSink::SnapshotVmAdmission(VmAdmission& admission) const noexcept
   admission.session_id = session_id;
   admission.monotonic_time_ns = monotonic_time_ns;
   admission.frame_id = frame_id_provider ? frame_id_provider() : 0;
-  admission.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  admission.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   admission.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   return true;
 }
@@ -4909,7 +4910,7 @@ bool NativeProbeSink::SnapshotWasmExecutionAdmission(VmAdmission& admission) con
   admission.generation = generation;
   admission.session_id = session_id;
   admission.monotonic_time_ns = monotonic_time_ns;
-  admission.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  admission.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   admission.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   return true;
 }
@@ -5305,7 +5306,7 @@ void NativeProbeSink::RecordNativeJsDispatch(const std::uint64_t epoch,
   event.header.payload_size = static_cast<std::uint32_t>(kNativeJsDispatchPayloadSize);
   event.header.session_id = session_id;
   event.header.monotonic_time_ns = monotonic_time_ns;
-  event.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  event.header.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   event.header.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   event.header.frame_id = frame_id;
   event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
@@ -5632,7 +5633,7 @@ bool NativeProbeSink::RecordNativeJsInvocationStart(
   event.header.payload_size = static_cast<std::uint32_t>(kNativeJsInvocationPayloadSize);
   event.header.session_id = session_id;
   event.header.monotonic_time_ns = monotonic_time_ns;
-  event.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  event.header.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   event.header.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   event.header.frame_id = frame_id;
   event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
@@ -5683,7 +5684,7 @@ void NativeProbeSink::RecordNativeJsInvocationSettle(
   event.header.payload_size = static_cast<std::uint32_t>(kNativeJsInvocationPayloadSize);
   event.header.session_id = session_id;
   event.header.monotonic_time_ns = monotonic_time_ns;
-  event.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  event.header.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   event.header.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   event.header.frame_id = frame_id;
   event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
@@ -5793,7 +5794,7 @@ void NativeProbeSink::RecordNativeJsInvocationRequestSlow(const std::int32_t req
   event.header.payload_size = static_cast<std::uint32_t>(kNativeJsInvocationPayloadSize);
   event.header.session_id = session_id;
   event.header.monotonic_time_ns = MonotonicTimeNs();
-  event.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  event.header.process_id = static_cast<std::uint32_t>(NativeOsProcessId());
   event.header.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   event.header.frame_id = frame_id;
   event.header.request_id = static_cast<std::uint64_t>(static_cast<std::uint32_t>(request_id));
